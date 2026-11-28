@@ -63,6 +63,11 @@ func discoveryFixture(t *testing.T) (*pgxpool.Pool, *DiscoveryController, *fiber
 	if _, err = db.Exec(ctx, string(migration)); err != nil {
 		t.Fatal(err)
 	}
+	if views, readErr := os.ReadFile("../../migrations/132_advert_views.sql"); readErr != nil {
+		t.Fatal(readErr)
+	} else if _, err = db.Exec(ctx, string(views)); err != nil {
+		t.Fatal(err)
+	}
 	d := NewDiscoveryController(db, config.Config{JWTSecret: "isolated-discovery-test-key-never-production"})
 	app := fiber.New()
 	app.Use(func(c *fiber.Ctx) error { c.Locals("user_id", c.Get("Actor")); return c.Next() })

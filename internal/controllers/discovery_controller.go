@@ -57,6 +57,8 @@ type discoveryItem struct {
 	// VideoAutoplay is false once the provider's monthly watch allowance is used;
 	// the app then shows the cover and plays only when tapped.
 	VideoAutoplay bool `json:"video_autoplay"`
+	// Stats are added to full-screen adverts only.
+	Stats *advertStats `json:"stats,omitempty"`
 }
 
 func publicDiscoveryVideos(urls []string) []string {
@@ -352,6 +354,7 @@ func (d *DiscoveryController) Feed(c *fiber.Ctx) error {
 		// Order within the page by relevance, then the same tier-weighted session
 		// rotation as the compact rails. The cursor still advances by UUID.
 		rankSponsoredPage(candidates, session)
+		d.addAdvertStats(ctx, candidates)
 		cards := []fiber.Map{}
 		for _, item := range candidates {
 			item.Placement = "promoted"
@@ -518,7 +521,7 @@ func (d *DiscoveryController) Events(c *fiber.Ctx) error {
 			watches = append(watches, watch{r, min(input.WatchedMS, 30*60*1000)})
 			continue
 		}
-		if input.Type != "impression" && input.Type != "click" && input.Type != "detail_open" && input.Type != "contact_tap" {
+		if input.Type != "impression" && input.Type != "click" && input.Type != "detail_open" && input.Type != "contact_tap" && input.Type != "view" {
 			return fiber.ErrBadRequest
 		}
 		if input.Type == "impression" && input.VisibleMS < 1000 {
@@ -544,9 +547,9 @@ func (d *DiscoveryController) Events(c *fiber.Ctx) error {
 		r := e.r
 		key := sha256.Sum256([]byte(r.Session + r.Kind + r.ID + r.Placement + e.kind + time.Unix(r.Issued, 0).UTC().Format("2006-01-02")))
 		_, err = tx.Exec(ctx, `WITH fresh AS (INSERT INTO discovery_event_dedup(event_key,expires_at) VALUES($1,now()+interval '26 hours') ON CONFLICT DO NOTHING RETURNING 1)
- INSERT INTO discovery_daily_metrics(provider_id,kind,listing_id,placement,day,impressions,clicks,detail_opens,contact_taps)
- SELECT $2::uuid,$3,$4::uuid,$5,$6::date,($7='impression')::int,($7='click')::int,($7='detail_open')::int,($7='contact_tap')::int FROM fresh
- ON CONFLICT(provider_id,kind,listing_id,placement,day) DO UPDATE SET impressions=discovery_daily_metrics.impressions+EXCLUDED.impressions,clicks=discovery_daily_metrics.clicks+EXCLUDED.clicks,detail_opens=discovery_daily_metrics.detail_opens+EXCLUDED.detail_opens,contact_taps=discovery_daily_metrics.contact_taps+EXCLUDED.contact_taps`, hex.EncodeToString(key[:]), r.Provider, r.Kind, r.ID, r.Placement, time.Unix(r.Issued, 0).UTC().Format("2006-01-02"), e.kind)
+ INSERT INTO discovery_daily_metrics(provider_id,kind,listing_id,placement,day,impressions,clicks,detail_opens,contact_taps,views)
+ SELECT $2::uuid,$3,$4::uuid,$5,$6::date,($7='impression')::int,($7='click')::int,($7='detail_open')::int,($7='contact_tap')::int,($7='view')::int FROM fresh
+ ON CONFLICT(provider_id,kind,listing_id,placement,day) DO UPDATE SET impressions=discovery_daily_metrics.impressions+EXCLUDED.impressions,clicks=discovery_daily_metrics.clicks+EXCLUDED.clicks,detail_opens=discovery_daily_metrics.detail_opens+EXCLUDED.detail_opens,contact_taps=discovery_daily_metrics.contact_taps+EXCLUDED.contact_taps,views=discovery_daily_metrics.views+EXCLUDED.views`, hex.EncodeToString(key[:]), r.Provider, r.Kind, r.ID, r.Placement, time.Unix(r.Issued, 0).UTC().Format("2006-01-02"), e.kind)
 		if err != nil {
 			return fiber.ErrServiceUnavailable
 		}
@@ -568,7 +571,7 @@ func (d *DiscoveryController) ProviderSummary(c *fiber.Ctx) error {
 		return fiber.ErrServiceUnavailable
 	}
 	var metrics []byte
-	err = d.db.QueryRow(c.Context(), `SELECT jsonb_build_object('impressions',COALESCE(sum(impressions),0),'clicks',COALESCE(sum(clicks),0),'detail_opens',COALESCE(sum(detail_opens),0),'contact_taps',COALESCE(sum(contact_taps),0)) FROM discovery_daily_metrics WHERE provider_id=$1::uuid AND placement='promoted' AND day>=current_date-29`, provider).Scan(&metrics)
+	err = d.db.QueryRow(c.Context(), `SELECT jsonb_build_object('impressions',COALESCE(sum(impressions),0),'clicks',COALESCE(sum(clicks),0),'detail_opens',COALESCE(sum(detail_opens),0),'contact_taps',COALESCE(sum(contact_taps),0),'views',COALESCE(sum(views),0)) FROM discovery_daily_metrics WHERE provider_id=$1::uuid AND placement='promoted' AND day>=current_date-29`, provider).Scan(&metrics)
 	if err != nil {
 		return fiber.ErrServiceUnavailable
 	}
