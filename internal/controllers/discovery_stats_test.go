@@ -67,6 +67,11 @@ func TestAdvertStatsViewsAskedAndStars(t *testing.T) {
 	if stats["views"].(float64) != 2 || stats["asked"].(float64) != 2 || stats["reviews"].(float64) != 3 || stats["rating"].(float64) != 4.7 {
 		t.Fatal("2 people viewed, 2 people asked, 3 reviews averaging 4.7", stats)
 	}
+	// The Home row the full-screen viewer opens with carries the same numbers.
+	row := communityCall(t, app, "GET", "/discovery?country_code=NG&session="+uuid.NewString(), "", "", 200)["promoted"].([]any)
+	if len(row) != 1 || row[0].(map[string]any)["stats"].(map[string]any)["asked"].(float64) != 2 {
+		t.Fatal("Home-row adverts carry the numbers", row)
+	}
 	summary := communityCall(t, app, "GET", "/provider", owner, "", 200)["metrics"].(map[string]any)
 	if summary["views"].(float64) != 2 {
 		t.Fatal("the provider sees the same view count", summary)

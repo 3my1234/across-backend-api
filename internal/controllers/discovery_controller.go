@@ -396,6 +396,10 @@ func (d *DiscoveryController) Feed(c *fiber.Ctx) error {
 			}
 		}
 		ranked := rankDiscovery(pool, placement, session+time.Now().UTC().Format("2006-01-02T15"), limit)
+		if placement == "promoted" {
+			// The full-screen viewer opens with these cards, so they carry the numbers too.
+			d.addAdvertStats(ctx, ranked)
+		}
 		cards := []fiber.Map{}
 		for _, item := range ranked {
 			used[item.Kind+item.ID] = true
