@@ -203,11 +203,31 @@ func TestChatSafetyReportsHoldAndCheck(t *testing.T) {
 	}
 	s.daily = 1 // staff already used one check today
 	check(staff, chats[2], other, 429)
-	s.daily = 10
+	s.daily, s.total = 10, 2 // two checks already made today by everyone together
+	check(staff, chats[2], other, 429)
+	s.total = 300
 	ai.fail = true
 	check(staff, chats[2], other, 503)
 	s.ai = nil
 	check(staff, chats[2], other, 503)
+
+	// Town Hall: check an offer and report the person who wrote that message.
+	s.ai = &fakeSafetyAssistant{}
+	hall, offer := uuid.NewString(), uuid.NewString()
+	must(`INSERT INTO chat_rooms(id,kind,owner_user_id) VALUES($1,'town_hall',$2)`, hall, buyers[1])
+	must(`INSERT INTO chat_participants(room_id,user_id) VALUES($1,$2),($1,$3)`, hall, buyers[1], staff)
+	must(`INSERT INTO chat_messages(room_id,sender_user_id,body) VALUES($1,$2,'Need a generator')`, hall, buyers[1])
+	must(`INSERT INTO chat_messages(id,room_id,sender_user_id,body,created_at) VALUES($1,$2,$3,'Pay 30k deposit to my personal account',clock_timestamp()+interval '1 second')`, offer, hall, staff)
+	if got := communityCall(t, app, "POST", "/check", buyers[1], `{"source":"chat","conversation_id":"`+hall+`","message_id":"`+offer+`"}`, 200); got["level"] == nil {
+		t.Fatal(got)
+	}
+	communityCall(t, app, "POST", "/check", stranger, `{"source":"chat","conversation_id":"`+hall+`","message_id":"`+offer+`"}`, 403)
+	communityCall(t, app, "POST", "/report", buyers[1], `{"source":"chat","conversation_id":"`+hall+`","reason":"Deposit scam"}`, 422)
+	communityCall(t, app, "POST", "/report", buyers[1], `{"source":"chat","conversation_id":"`+hall+`","message_id":"`+offer+`","reason":"Deposit scam"}`, 201)
+	var hallCounts bool
+	if err := db.QueryRow(ctx, `SELECT counts FROM user_reports WHERE reporter_user_id=$1 AND reported_user_id=$2 AND conversation_id=$3`, buyers[1], staff, hall).Scan(&hallCounts); err != nil || !hallCounts {
+		t.Fatal("a Town Hall report names the person who wrote the message", err)
+	}
 
 	// One-to-one chats: the other person, counted only if they wrote.
 	room := uuid.NewString()

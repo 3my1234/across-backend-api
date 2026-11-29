@@ -66,6 +66,7 @@ CREATE TABLE safety_checks (
  UNIQUE (user_id, source, message_id)
 );
 CREATE INDEX safety_checks_daily ON safety_checks(user_id, created_at DESC);
+CREATE INDEX safety_checks_recent ON safety_checks(created_at DESC);
 
 -- A held owner's business disappears from customer views ("verified" is what every
 -- customer-facing query joins on). Badge tier and plan limits are left as they are.

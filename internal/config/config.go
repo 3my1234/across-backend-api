@@ -64,6 +64,7 @@ type Config struct {
 	AnthropicAPIKey   string
 	SafetyAIModel     string
 	SafetyChecksDaily int
+	SafetyChecksTotal int // all people together per 24 hours, so a spend limit cannot be drained
 	FlutterwaveCustomerPaysFees   bool
 	PrivyAppID                    string
 	PrivyAppSecret                string
@@ -173,6 +174,7 @@ func Load() Config {
 		AnthropicAPIKey:               env("ANTHROPIC_API_KEY", ""),
 		SafetyAIModel:                 env("SAFETY_AI_MODEL", "claude-haiku-5-5"),
 		SafetyChecksDaily:             envInt("SAFETY_CHECKS_PER_DAY", 10),
+		SafetyChecksTotal:             envInt("SAFETY_CHECKS_TOTAL_PER_DAY", 300),
 		FlutterwaveCustomerPaysFees:   envBool("FLUTTERWAVE_CUSTOMER_PAYS_FEES", false),
 		PrivyAppID:                    env("PRIVY_APP_ID", ""),
 		PrivyAppSecret:                env("PRIVY_APP_SECRET", ""),

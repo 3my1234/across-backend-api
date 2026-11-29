@@ -22,6 +22,7 @@ type SafetyController struct {
 	market *ProviderMarketplaceController
 	ai     safetyAssistant
 	daily  int
+	total  int
 }
 
 func NewSafetyController(db *pgxpool.Pool, cfg config.Config) *SafetyController {
@@ -29,7 +30,11 @@ func NewSafetyController(db *pgxpool.Pool, cfg config.Config) *SafetyController 
 	if daily <= 0 {
 		daily = 10
 	}
-	return &SafetyController{db: db, market: NewProviderMarketplaceController(db, cfg), ai: newClaudeSafetyAssistant(cfg), daily: daily}
+	total := cfg.SafetyChecksTotal
+	if total <= 0 {
+		total = 300
+	}
+	return &SafetyController{db: db, market: NewProviderMarketplaceController(db, cfg), ai: newClaudeSafetyAssistant(cfg), daily: daily, total: total}
 }
 
 type safetyParty struct {
@@ -209,12 +214,15 @@ func (s *SafetyController) Check(c *fiber.Ctx) error {
 	if target.mine {
 		return fiber.NewError(422, "You can check messages other people send you.")
 	}
-	var used int
-	if err = s.db.QueryRow(ctx, `SELECT count(*) FROM safety_checks WHERE user_id=$1::uuid AND created_at>now()-interval '24 hours'`, actor).Scan(&used); err != nil {
+	var used, everyone int
+	if err = s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE user_id=$1::uuid),count(*) FROM safety_checks WHERE created_at>now()-interval '24 hours'`, actor).Scan(&used, &everyone); err != nil {
 		return err
 	}
 	if used >= s.daily {
 		return fiber.NewError(429, "You have used today's safety checks. You can check more messages tomorrow.")
+	}
+	if s.total > 0 && everyone >= s.total {
+		return fiber.NewError(429, "The safety check has reached today's limit for everyone. Please try again tomorrow. Until then: do not pay before you see what you are buying.")
 	}
 	images := make([]safetyImage, 0, 2)
 	for _, url := range s.market.chatMediaURLs(target.media) {
