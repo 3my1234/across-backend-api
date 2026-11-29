@@ -21,9 +21,12 @@ func RequireAuth(cfg config.Config, db *pgxpool.Pool) fiber.Handler {
 			return fiber.NewError(fiber.StatusUnauthorized, "invalid or expired token")
 		}
 		var sessionVersion int
-		var active bool
-		if err := db.QueryRow(c.Context(), `SELECT session_version, is_active FROM users WHERE id = $1`, claims.UserID).Scan(&sessionVersion, &active); err != nil || !active || sessionVersion != claims.SessionVersion {
+		var active, held bool
+		if err := db.QueryRow(c.Context(), `SELECT session_version, is_active, EXISTS(SELECT 1 FROM user_safety_holds h WHERE h.user_id = users.id AND h.cleared_at IS NULL) FROM users WHERE id = $1`, claims.UserID).Scan(&sessionVersion, &active, &held); err != nil || !active || sessionVersion != claims.SessionVersion {
 			return fiber.NewError(fiber.StatusUnauthorized, "session is no longer valid")
+		}
+		if held && !HeldAccountMayUse(c.Method(), c.Path()) {
+			return fiber.NewError(fiber.StatusForbidden, "Your account is paused while our team checks reports from other users. You can still read your chats and contact Support.")
 		}
 		c.Locals("user_id", claims.UserID)
 		return c.Next()
@@ -85,3 +88,19 @@ func adminRoleAllowed(role string, allowedRoles ...string) bool {
 }
 
 func canonicalAdminRole(role string) string { return auth.CanonicalAdminRole(role) }
+
+// HeldAccountMayUse: an account on safety hold (migration 134) may read, mark things read,
+// manage notifications, contact Support and report; it may not send, post or edit.
+func HeldAccountMayUse(method, path string) bool {
+	switch method {
+	case fiber.MethodGet, fiber.MethodHead, fiber.MethodOptions:
+		return true
+	}
+	path = strings.TrimSuffix(path, "/")
+	for _, prefix := range []string{"/api/v1/support/", "/api/v1/notifications/", "/api/v1/providers/me/notifications/", "/api/v1/safety/", "/api/v1/auth/"} {
+		if strings.HasPrefix(path+"/", prefix) {
+			return true
+		}
+	}
+	return strings.HasSuffix(path, "/read") || strings.HasSuffix(path, "/read-all")
+}

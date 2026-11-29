@@ -31,7 +31,9 @@ func communityTestDB(t *testing.T, skipExpiry ...bool) *pgxpool.Pool {
  CREATE TABLE provider_conversations(id uuid PRIMARY KEY,provider_id uuid,user_id uuid,listing_id uuid,product_id uuid,status text,last_message_at timestamptz,buyer_last_read_at timestamptz,provider_last_read_at timestamptz);
  CREATE TABLE provider_conversation_messages(id uuid PRIMARY KEY,conversation_id uuid,sender_type text,created_at timestamptz);
  CREATE TABLE notifications(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),user_id uuid,order_id uuid,batch_id uuid,type text,title text,body text,data jsonb,event_key text);
- CREATE UNIQUE INDEX notifications_event_key_unique ON notifications(event_key) WHERE event_key IS NOT NULL;`)
+ CREATE UNIQUE INDEX notifications_event_key_unique ON notifications(event_key) WHERE event_key IS NOT NULL;
+ CREATE TABLE user_reports(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),reporter_user_id uuid,reported_user_id uuid,source text,conversation_id uuid,message_id uuid,reason text,counts boolean,created_at timestamptz DEFAULT now());
+ CREATE UNIQUE INDEX ON user_reports(reporter_user_id,reported_user_id,source,conversation_id);`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,6 +210,10 @@ func TestCommunityUsernameFriendsAndPrivateChat(t *testing.T) {
 	communityCall(t, app, "POST", "/rooms/"+room+"/read", friend, `{"message_id":"`+sent["id"].(string)+`"}`, 204)
 	communityCall(t, app, "POST", "/rooms/"+room+"/reports", outsider, `{"reason":"spam"}`, 403)
 	communityCall(t, app, "POST", "/rooms/"+room+"/reports", friend, `{"reason":"spam"}`, 201)
+	var named bool
+	if err := db.QueryRow(context.Background(), `SELECT counts FROM user_reports WHERE reporter_user_id=$1 AND reported_user_id=$2`, friend, buyer).Scan(&named); err != nil || !named {
+		t.Fatal("a one-to-one chat report names the other person and counts once they wrote", err)
+	}
 	communityCall(t, app, "POST", "/blocks/"+buyer, friend, "", 204)
 	communityCall(t, app, "POST", "/rooms/"+room+"/messages", buyer, `{"message":"blocked","client_message_id":"`+uuid.NewString()+`"}`, 403)
 	communityCall(t, app, "POST", "/direct", buyer, `{"user_id":"`+friend+`"}`, 403)

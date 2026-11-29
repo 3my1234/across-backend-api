@@ -60,6 +60,10 @@ type Config struct {
 	FlutterwaveSecretKey          string
 	EnableMockPayments            bool
 	FlutterwaveWebhookSecret      string
+	// Chat safety check (Claude). Empty key: the check says it is not available yet.
+	AnthropicAPIKey   string
+	SafetyAIModel     string
+	SafetyChecksDaily int
 	FlutterwaveCustomerPaysFees   bool
 	PrivyAppID                    string
 	PrivyAppSecret                string
@@ -166,6 +170,9 @@ func Load() Config {
 		FlutterwaveSecretKey:          env("FLUTTERWAVE_SECRET_KEY", ""),
 		EnableMockPayments:            envBool("ENABLE_MOCK_PAYMENTS", false),
 		FlutterwaveWebhookSecret:      env("FLUTTERWAVE_WEBHOOK_SECRET", ""),
+		AnthropicAPIKey:               env("ANTHROPIC_API_KEY", ""),
+		SafetyAIModel:                 env("SAFETY_AI_MODEL", "claude-haiku-5-5"),
+		SafetyChecksDaily:             envInt("SAFETY_CHECKS_PER_DAY", 10),
 		FlutterwaveCustomerPaysFees:   envBool("FLUTTERWAVE_CUSTOMER_PAYS_FEES", false),
 		PrivyAppID:                    env("PRIVY_APP_ID", ""),
 		PrivyAppSecret:                env("PRIVY_APP_SECRET", ""),

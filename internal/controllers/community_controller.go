@@ -843,5 +843,12 @@ func (s *CommunityController) Report(c *fiber.Ctx) error {
 	if result.RowsAffected() != 1 {
 		return fiber.ErrForbidden
 	}
+	// One-to-one chats also count towards the automatic safety hold (migration 134).
+	if _, err = s.db.Exec(c.Context(), `WITH room AS (SELECT r.id,CASE WHEN r.direct_low=$1::uuid THEN r.direct_high ELSE r.direct_low END other FROM chat_rooms r WHERE r.id=$2::uuid AND r.kind='direct')
+ INSERT INTO user_reports(reporter_user_id,reported_user_id,source,conversation_id,reason,counts)
+ SELECT $1::uuid,room.other,'chat',room.id,$3,EXISTS(SELECT 1 FROM chat_messages m WHERE m.room_id=room.id AND m.sender_user_id=room.other) FROM room WHERE char_length($3)>=3
+ ON CONFLICT DO NOTHING`, communityActor(c), id, strings.TrimSpace(input.Reason)); err != nil {
+		return communityError(err)
+	}
 	return c.SendStatus(201)
 }
