@@ -18,6 +18,10 @@ import (
 
 // Only flight services keep routes; every other service stays a plain chat.
 const flightListingSQL = "(l.category||' '||l.title) ~* '(^|[^a-z])(flights?|airlines?|airways|air tickets?|travel agenc(y|ies))([^a-z]|$)'"
+
+// flightSellerSQL: only businesses that chose "I sell flight tickets" and have an approved
+// ID, CAC certificate and current NCAA licence are shown to customers (migration 133).
+const flightSellerSQL = "p.is_flight_seller AND flight_documents_approved(p.id)"
 const flightRouteLimit = 60
 const flightPendingLimit = 10
 
@@ -123,7 +127,7 @@ func (m *ProviderMarketplaceController) ListFlights(c *fiber.Ctx) error {
 	defer cancel()
 	var eligible bool
 	err := m.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM provider_listings l JOIN provider_organizations p ON p.id=l.provider_id
- WHERE l.id=$1::uuid AND l.status='approved' AND p.verification_status='approved' AND p.is_active AND `+flightListingSQL+`
+ WHERE l.id=$1::uuid AND l.status='approved' AND p.verification_status='approved' AND p.is_active AND `+flightListingSQL+` AND `+flightSellerSQL+`
  AND ($2::boolean OR EXISTS(SELECT 1 FROM provider_subscriptions s WHERE s.provider_id=p.id AND s.status='active' AND s.current_period_end>now())))`, c.Params("listing_id"), !m.subscriptionsRequired()).Scan(&eligible)
 	if err != nil {
 		return fiber.NewError(503, "Flights are temporarily unavailable")
@@ -148,8 +152,8 @@ func (m *ProviderMarketplaceController) ownFlightListing(ctx context.Context, c 
 	if err != nil || (role != "owner" && role != "manager") {
 		return fiber.ErrForbidden
 	}
-	var flight bool
-	err = m.db.QueryRow(ctx, `SELECT `+flightListingSQL+` FROM provider_listings l WHERE l.id=$1::uuid AND l.provider_id=$2::uuid AND l.status<>'archived'`, c.Params("listing_id"), provider).Scan(&flight)
+	var flight, seller bool
+	err = m.db.QueryRow(ctx, `SELECT `+flightListingSQL+`,p.is_flight_seller FROM provider_listings l JOIN provider_organizations p ON p.id=l.provider_id WHERE l.id=$1::uuid AND l.provider_id=$2::uuid AND l.status<>'archived'`, c.Params("listing_id"), provider).Scan(&flight, &seller)
 	if err == pgx.ErrNoRows {
 		return fiber.ErrNotFound
 	}
@@ -158,6 +162,9 @@ func (m *ProviderMarketplaceController) ownFlightListing(ctx context.Context, c 
 	}
 	if !flight {
 		return fiber.NewError(422, "Flight prices are only for flight services")
+	}
+	if !seller {
+		return fiber.NewError(422, "Turn on \"I sell flight tickets\" in My documents and upload your CAC certificate and NCAA licence first.")
 	}
 	c.Set("Cache-Control", "private, no-store")
 	return nil
@@ -256,8 +263,8 @@ func buildFlightRequest(ctx context.Context, tx pgx.Tx, listing, user, route, da
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('flight-request:'||$1::text||$2::text,0))`, listing, user); err != nil {
 		return out, fiber.ErrInternalServerError
 	}
-	err = tx.QueryRow(ctx, `SELECT r.flight_type,r.from_city,r.to_city,r.price::float8,r.discount_price::float8,l.currency_code FROM provider_flight_routes r JOIN provider_listings l ON l.id=r.listing_id
- WHERE r.id=$1::uuid AND r.listing_id=$2::uuid AND r.is_active AND `+flightListingSQL, route, listing).Scan(&out.Type, &out.From, &out.To, &out.Price, &out.Discount, &out.Currency)
+	err = tx.QueryRow(ctx, `SELECT r.flight_type,r.from_city,r.to_city,r.price::float8,r.discount_price::float8,l.currency_code FROM provider_flight_routes r JOIN provider_listings l ON l.id=r.listing_id JOIN provider_organizations p ON p.id=l.provider_id
+ WHERE r.id=$1::uuid AND r.listing_id=$2::uuid AND r.is_active AND `+flightListingSQL+` AND `+flightSellerSQL, route, listing).Scan(&out.Type, &out.From, &out.To, &out.Price, &out.Discount, &out.Currency)
 	if err == pgx.ErrNoRows {
 		return out, fiber.NewError(409, "This flight is no longer offered. Choose another one.")
 	}
@@ -383,7 +390,7 @@ func (m *ProviderMarketplaceController) SearchFlights(c *fiber.Ctx) error {
 	}
 	rows, err := m.db.Query(ctx, `SELECT r.id::text,r.flight_type,r.from_city,r.to_city,r.price::float8,r.discount_price::float8,l.currency_code,l.id::text,l.title,l.provider_id::text
  FROM provider_flight_routes r JOIN provider_listings l ON l.id=r.listing_id JOIN provider_organizations p ON p.id=l.provider_id
- WHERE r.is_active AND l.status='approved' AND p.verification_status='approved' AND p.is_active AND `+flightListingSQL+`
+ WHERE r.is_active AND l.status='approved' AND p.verification_status='approved' AND p.is_active AND `+flightListingSQL+` AND `+flightSellerSQL+`
  AND ($1::boolean OR EXISTS(SELECT 1 FROM provider_subscriptions s WHERE s.provider_id=p.id AND s.status='active' AND s.current_period_end>now()))
  AND ($2='' OR r.from_city ILIKE $2) AND ($3='' OR r.to_city ILIKE $3) AND ($4='' OR r.flight_type=$4)
  ORDER BY COALESCE(r.discount_price,r.price),r.id LIMIT 60`, !m.subscriptionsRequired(), map[bool]string{true: "", false: like(from)}[from == ""], map[bool]string{true: "", false: like(to)}[to == ""], kind)
@@ -406,4 +413,31 @@ func (m *ProviderMarketplaceController) SearchFlights(c *fiber.Ctx) error {
 	c.Set("Cache-Control", "no-store")
 	c.Locals("public_provider_media", true)
 	return providerIdentityJSON(c, m.db, fiber.Map{"items": items}, m.s3)
+}
+
+// SetFlightSeller lets an existing business choose "I sell flight tickets" (or stop). Turning
+// it on never makes anything visible by itself: customers only see flights once the ID, CAC
+// certificate and a current NCAA licence are approved.
+func (m *ProviderMarketplaceController) SetFlightSeller(c *fiber.Ctx) error {
+	var req struct {
+		On bool `json:"on"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return fiber.ErrBadRequest
+	}
+	actor, _ := c.Locals("user_id").(string)
+	ctx, cancel := context.WithTimeout(c.Context(), 5*time.Second)
+	defer cancel()
+	provider, role, err := m.providerForUser(ctx, actor)
+	if err != nil || role != "owner" {
+		return fiber.NewError(403, "Only the business owner can change this")
+	}
+	tag, err := m.db.Exec(ctx, `UPDATE provider_organizations SET is_flight_seller=$2,updated_at=now() WHERE id=$1::uuid AND NOT ($2 AND is_driver)`, provider, req.On)
+	if err != nil {
+		return fiber.ErrInternalServerError
+	}
+	if tag.RowsAffected() == 0 {
+		return fiber.NewError(422, "Driver and rider accounts cannot sell flight tickets. Register a separate business for flights.")
+	}
+	return c.JSON(fiber.Map{"is_flight_seller": req.On})
 }

@@ -124,9 +124,24 @@ func TestFlightCardsEndToEnd(t *testing.T) {
 	}
 	communityCall(t, app, "GET", "/me/requests", owner, "", 200)
 	migrate("130_flight_routes.sql")
+	must(`ALTER TABLE provider_organizations ADD COLUMN is_driver boolean DEFAULT false,ADD COLUMN updated_at timestamptz;
+ CREATE TABLE provider_verification_documents(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),provider_id uuid,document_type text,status text DEFAULT 'pending',expires_on date,created_at timestamptz DEFAULT now())`)
+	migrate("133_flight_sellers.sql")
+	good := `{"flight_type":"local","from_city":"Abuja","to_city":"Lagos","price":140000,"discount_price":125000}`
+
+	// Flight sellers only: a business that has not chosen "I sell flight tickets" cannot add routes.
+	communityCall(t, app, "POST", "/me/"+flights+"/flights", owner, good, 422)
+	app.Post("/seller", m.SetFlightSeller)
+	communityCall(t, app, "POST", "/seller", staff, `{"on":true}`, 403)
+	communityCall(t, app, "POST", "/seller", owner, `{"on":true}`, 200)
+	communityCall(t, app, "POST", "/seller", stranger, `{"on":true}`, 200)
+	papers := func(p string) {
+		must(`INSERT INTO provider_verification_documents(provider_id,document_type,status,expires_on) VALUES($1,'government_id','approved',NULL),($1,'cac_certificate','approved',NULL),($1,'ncaa_licence','approved',CURRENT_DATE+30)`, p)
+	}
+	papers(provider)
+	papers(rival)
 
 	// Who may edit, and only on flight services.
-	good := `{"flight_type":"local","from_city":"Abuja","to_city":"Lagos","price":140000,"discount_price":125000}`
 	for actor, want := range map[string]int{staff: 403, buyer: 403, stranger: 404} {
 		communityCall(t, app, "POST", "/me/"+flights+"/flights", actor, good, want)
 		communityCall(t, app, "GET", "/me/"+flights+"/flights", actor, "", want)
@@ -183,6 +198,15 @@ func TestFlightCardsEndToEnd(t *testing.T) {
 		t.Fatal("a suspended service leaves the search")
 	}
 	must(`UPDATE provider_listings SET status='approved' WHERE id=$1`, rivalFlights)
+	// Papers are checked on every read: an expired NCAA licence hides that seller's flights.
+	must(`UPDATE provider_verification_documents SET expires_on=CURRENT_DATE-1 WHERE provider_id=$1 AND document_type='ncaa_licence'`, rival)
+	if len(search("to=Lagos", 200)) != 1 {
+		t.Fatal("an expired NCAA licence hides the seller")
+	}
+	must(`INSERT INTO provider_verification_documents(provider_id,document_type,status,expires_on) VALUES($1,'ncaa_licence','approved',CURRENT_DATE+365)`, rival)
+	if len(search("to=Lagos", 200)) != 2 {
+		t.Fatal("a renewed licence shows the seller again")
+	}
 	communityCall(t, app, "DELETE", "/me/"+flights+"/flights/"+route_kano(t, db, flights), owner, "", 204)
 
 	// A request: the price always comes from the provider, never from the customer.

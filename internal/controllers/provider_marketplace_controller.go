@@ -375,6 +375,9 @@ func (m *ProviderMarketplaceController) AddVerificationDocument(c *fiber.Ctx) er
 		}
 		expiresOn = &date
 	}
+	if req.DocumentType == "ncaa_licence" && expiresOn == nil {
+		return fiber.NewError(422, "Enter the expiry date on your NCAA licence")
+	}
 	if driverDocumentNeedsExpiry(req.DocumentType) && expiresOn == nil {
 		legacy, policyErr := m.legacyDriverScreening(c.Context(), providerID)
 		if policyErr != nil {
@@ -443,17 +446,20 @@ func (m *ProviderMarketplaceController) listVerificationDocuments(c *fiber.Ctx, 
 	}
 	rows.Close()
 	var driverName string
-	var isDriver bool
-	if err := m.db.QueryRow(c.Context(), `SELECT u.full_name,p.is_driver OR EXISTS(SELECT 1 FROM provider_listings l WHERE l.provider_id=p.id AND (l.category||' '||l.title) ~* '(^|[^a-z])(drivers?|chauffeurs?|taxi|riders?|couriers?|dispatch)([^a-z]|$)') FROM provider_organizations p JOIN users u ON u.id=p.owner_user_id WHERE p.id=$1::uuid`, providerID).Scan(&driverName, &isDriver); err != nil {
+	var isDriver, isFlightSeller bool
+	if err := m.db.QueryRow(c.Context(), `SELECT u.full_name,COALESCE((to_jsonb(p)->>'is_flight_seller')::boolean,false),p.is_driver OR EXISTS(SELECT 1 FROM provider_listings l WHERE l.provider_id=p.id AND (l.category||' '||l.title) ~* '(^|[^a-z])(drivers?|chauffeurs?|taxi|riders?|couriers?|dispatch)([^a-z]|$)') FROM provider_organizations p JOIN users u ON u.id=p.owner_user_id WHERE p.id=$1::uuid`, providerID).Scan(&driverName, &isFlightSeller, &isDriver); err != nil {
 		return fiber.ErrInternalServerError
 	}
-	required := []string{"government_id"}
+	required, optional := []string{"government_id"}, []string{}
+	if isFlightSeller {
+		required, optional = []string{"government_id", "cac_certificate", "ncaa_licence"}, []string{"iata_certificate", "nanta_certificate"}
+	}
 	if isDriver {
 		if err := m.db.QueryRow(c.Context(), `SELECT array_agg(document_type) FROM driver_required_documents($1::uuid)`, providerID).Scan(&required); err != nil {
 			return fiber.ErrInternalServerError
 		}
 	}
-	return c.JSON(fiber.Map{"items": items, "driver_name": driverName, "is_driver": isDriver, "required_documents": required, "driver_licence_counts_as_id": true, "legacy_driver_screening": isDriver && len(required) == 3})
+	return c.JSON(fiber.Map{"items": items, "driver_name": driverName, "is_driver": isDriver, "is_flight_seller": isFlightSeller, "required_documents": required, "optional_documents": optional, "driver_licence_counts_as_id": true, "legacy_driver_screening": isDriver && len(required) == 3})
 }
 
 func (m *ProviderMarketplaceController) AdminListVerificationDocuments(c *fiber.Ctx) error {
@@ -474,7 +480,7 @@ func (m *ProviderMarketplaceController) AdminReviewVerificationDocument(c *fiber
 	if status != "approved" && status != "rejected" {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, "status must be approved or rejected")
 	}
-	tag, err := m.db.Exec(c.Context(), `UPDATE provider_verification_documents SET status=$3,review_notes=$4,reviewed_at=now(),reviewed_by=$5::uuid WHERE id=$1::uuid AND provider_id=$2::uuid AND ($3<>'approved' OR (((SELECT count(*)=3 FROM driver_required_documents(provider_id)) OR ((expires_on IS NULL OR expires_on>=CURRENT_DATE) AND (document_type NOT IN ('drivers_license','vehicle_insurance','roadworthiness') OR expires_on IS NOT NULL))) AND (document_type NOT IN ('drivers_license','driver_face','driver_vehicle','driver_plate','vehicle_registration','vehicle_insurance','roadworthiness','driver_lasrra','driver_lasdri') OR $6)))`, c.Params("document_id"), c.Params("provider_id"), status, strings.TrimSpace(req.Notes), adminID, req.EvidenceConfirmed)
+	tag, err := m.db.Exec(c.Context(), `UPDATE provider_verification_documents SET status=$3,review_notes=$4,reviewed_at=now(),reviewed_by=$5::uuid WHERE id=$1::uuid AND provider_id=$2::uuid AND ($3<>'approved' OR (((SELECT count(*)=3 FROM driver_required_documents(provider_id)) OR ((expires_on IS NULL OR expires_on>=CURRENT_DATE) AND (document_type NOT IN ('drivers_license','vehicle_insurance','roadworthiness','ncaa_licence') OR expires_on IS NOT NULL))) AND (document_type NOT IN ('drivers_license','driver_face','driver_vehicle','driver_plate','vehicle_registration','vehicle_insurance','roadworthiness','driver_lasrra','driver_lasdri') OR $6)))`, c.Params("document_id"), c.Params("provider_id"), status, strings.TrimSpace(req.Notes), adminID, req.EvidenceConfirmed)
 	if err != nil {
 		if policyErr := providerCapacityError(err); policyErr != nil {
 			return policyErr
@@ -510,6 +516,7 @@ func (m *ProviderMarketplaceController) Onboard(c *fiber.Ctx) error {
 		CountryCode       string `json:"country_code"`
 		LogoURL           string `json:"logo_url"`
 		IsDriver          bool   `json:"is_driver"`
+		IsFlightSeller    bool   `json:"is_flight_seller"`
 		TransportRole     string `json:"transport_role"`
 	}
 	if err := c.BodyParser(&req); err != nil {
@@ -553,6 +560,14 @@ func (m *ProviderMarketplaceController) Onboard(c *fiber.Ctx) error {
 			return fiber.NewError(fiber.StatusUnauthorized, "your account session is no longer valid; sign in again")
 		}
 		return fiber.NewError(fiber.StatusInternalServerError, "could not create provider profile")
+	}
+	if req.IsDriver && req.IsFlightSeller {
+		return fiber.NewError(422, "Choose either driver or rider, or flight tickets. Register a separate business for the other.")
+	}
+	if req.IsFlightSeller {
+		if _, err = tx.Exec(c.Context(), `UPDATE provider_organizations SET is_flight_seller=true WHERE id=$1::uuid`, providerID); err != nil {
+			return fiber.NewError(500, "Could not save flight seller verification requirements.")
+		}
 	}
 	if req.TransportRole != "" && (!req.IsDriver || req.TransportRole != "driver" && req.TransportRole != "rider") {
 		return fiber.NewError(422, "Choose car driver or rider.")
@@ -697,11 +712,11 @@ func (m *ProviderMarketplaceController) legacyConfigurePayoutAccount(c *fiber.Ct
 func (m *ProviderMarketplaceController) MyProvider(c *fiber.Ctx) error {
 	userID, _ := c.Locals("user_id").(string)
 	var id, business, providerType, providerTypeOther, slug, description, email, phone, website, logo, address, city, state, country, verification, notes string
-	var active, isDriver bool
+	var active, isDriver, isFlightSeller bool
 	var created time.Time
 	var subStatus, subBillingMode, subBillingProvider string
 	var periodEnd *time.Time
-	err := m.db.QueryRow(c.Context(), `SELECT p.id::text,p.business_name,p.provider_type,p.provider_type_other,p.slug,p.description,p.contact_email,p.contact_phone,p.website_url,p.logo_url,p.address_line,p.city,p.state,p.country_code,p.verification_status,p.verification_notes,p.is_active,p.created_at,COALESCE(s.status,'none'),s.current_period_end,COALESCE(s.billing_mode,'recurring'),COALESCE(s.billing_provider,'flutterwave'),COALESCE((to_jsonb(p)->>'is_driver')::boolean,false) FROM provider_organizations p JOIN provider_members pm ON pm.provider_id=p.id AND pm.user_id=$1::uuid AND pm.is_active=true LEFT JOIN LATERAL (SELECT status,current_period_end,COALESCE(to_jsonb(provider_subscriptions)->>'billing_mode','recurring') AS billing_mode,COALESCE(to_jsonb(provider_subscriptions)->>'billing_provider','flutterwave') AS billing_provider FROM provider_subscriptions WHERE provider_id=p.id ORDER BY (status='active' AND current_period_end>now()) DESC,current_period_end DESC NULLS LAST,created_at DESC LIMIT 1) s ON true`, userID).Scan(&id, &business, &providerType, &providerTypeOther, &slug, &description, &email, &phone, &website, &logo, &address, &city, &state, &country, &verification, &notes, &active, &created, &subStatus, &periodEnd, &subBillingMode, &subBillingProvider, &isDriver)
+	err := m.db.QueryRow(c.Context(), `SELECT p.id::text,p.business_name,p.provider_type,p.provider_type_other,p.slug,p.description,p.contact_email,p.contact_phone,p.website_url,p.logo_url,p.address_line,p.city,p.state,p.country_code,p.verification_status,p.verification_notes,p.is_active,p.created_at,COALESCE(s.status,'none'),s.current_period_end,COALESCE(s.billing_mode,'recurring'),COALESCE(s.billing_provider,'flutterwave'),COALESCE((to_jsonb(p)->>'is_driver')::boolean,false),COALESCE((to_jsonb(p)->>'is_flight_seller')::boolean,false) FROM provider_organizations p JOIN provider_members pm ON pm.provider_id=p.id AND pm.user_id=$1::uuid AND pm.is_active=true LEFT JOIN LATERAL (SELECT status,current_period_end,COALESCE(to_jsonb(provider_subscriptions)->>'billing_mode','recurring') AS billing_mode,COALESCE(to_jsonb(provider_subscriptions)->>'billing_provider','flutterwave') AS billing_provider FROM provider_subscriptions WHERE provider_id=p.id ORDER BY (status='active' AND current_period_end>now()) DESC,current_period_end DESC NULLS LAST,created_at DESC LIMIT 1) s ON true`, userID).Scan(&id, &business, &providerType, &providerTypeOther, &slug, &description, &email, &phone, &website, &logo, &address, &city, &state, &country, &verification, &notes, &active, &created, &subStatus, &periodEnd, &subBillingMode, &subBillingProvider, &isDriver, &isFlightSeller)
 	if err == pgx.ErrNoRows {
 		return fiber.NewError(fiber.StatusNotFound, "provider profile not found")
 	}
@@ -724,7 +739,7 @@ func (m *ProviderMarketplaceController) MyProvider(c *fiber.Ctx) error {
 	if err := m.db.QueryRow(c.Context(), `SELECT COALESCE(to_jsonb(p)->>'transport_role','') FROM provider_organizations p WHERE id=$1::uuid`, id).Scan(&transportRole); err != nil {
 		return fiber.ErrInternalServerError
 	}
-	return providerIdentityJSON(c, m.db, fiber.Map{"transport_role": transportRole, "id": id, "business_name": business, "is_driver": isDriver, "provider_type": providerType, "provider_type_other": providerTypeOther, "can_sell_products": products, "can_offer_services": services, "slug": slug, "description": description, "contact_email": email, "contact_phone": phone, "website_url": website, "logo_url": logo, "address_line": address, "city": city, "state": state, "country_code": country, "verification_status": verification, "verification_notes": notes, "is_active": active, "created_at": created, "subscription": fiber.Map{"status": subStatus, "billing_mode": subBillingMode, "billing_provider": subBillingProvider, "current_period_end": periodEnd, "required": required, "launch_access_active": false, "free_plan": true}, "payout_account": payout}, m.s3)
+	return providerIdentityJSON(c, m.db, fiber.Map{"transport_role": transportRole, "id": id, "business_name": business, "is_driver": isDriver, "is_flight_seller": isFlightSeller, "provider_type": providerType, "provider_type_other": providerTypeOther, "can_sell_products": products, "can_offer_services": services, "slug": slug, "description": description, "contact_email": email, "contact_phone": phone, "website_url": website, "logo_url": logo, "address_line": address, "city": city, "state": state, "country_code": country, "verification_status": verification, "verification_notes": notes, "is_active": active, "created_at": created, "subscription": fiber.Map{"status": subStatus, "billing_mode": subBillingMode, "billing_provider": subBillingProvider, "current_period_end": periodEnd, "required": required, "launch_access_active": false, "free_plan": true}, "payout_account": payout}, m.s3)
 }
 
 type listingPayload struct {
