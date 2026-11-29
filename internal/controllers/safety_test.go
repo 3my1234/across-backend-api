@@ -185,6 +185,12 @@ func TestChatSafetyReportsHoldAndCheck(t *testing.T) {
 	if ai.calls != 1 {
 		t.Fatal("the same message is not checked twice", ai.calls)
 	}
+	// A business on the free plan cannot use the check; a paid plan can.
+	check(staff, chats[0], buyerMessage, 403)
+	plan, sub := uuid.NewString(), uuid.NewString()
+	must(`INSERT INTO provider_subscription_plans VALUES($1,'silver',10)`, plan)
+	must(`INSERT INTO provider_subscriptions(id,provider_id,plan_id,status,current_period_end) VALUES($1,$2,$3,'active',now()+interval '30 days')`, sub, provider, plan)
+	must(`INSERT INTO provider_subscription_payments VALUES($1,'NGN',2500)`, sub)
 	// Staff see the buyer as "them" and their own team's messages as "you".
 	check(staff, chats[0], buyerMessage, 200)
 	if ai.last.Asker != "provider" {

@@ -183,6 +183,16 @@ func (s *SafetyController) Check(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	// Customers always have the check. A business answering its customers needs a paid plan.
+	if party.asker == "provider" {
+		var paid bool
+		if err = s.db.QueryRow(ctx, `SELECT COALESCE(i.paid_active,false) FROM provider_conversations c LEFT JOIN provider_public_identity i ON i.provider_id=c.provider_id WHERE c.id=$1::uuid`, input.ConversationID).Scan(&paid); err != nil {
+			return err
+		}
+		if !paid {
+			return fiber.NewError(403, "The safety check comes with paid plans. Choose a plan in My plan (pay or stop) to use it.")
+		}
+	}
 	var cached []byte
 	if err = s.db.QueryRow(ctx, `SELECT result FROM safety_checks WHERE user_id=$1::uuid AND source=$2 AND message_id=$3::uuid`, actor, input.Source, input.MessageID).Scan(&cached); err == nil {
 		return c.Type("json").Send(cached)
