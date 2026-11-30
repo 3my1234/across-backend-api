@@ -41,6 +41,11 @@ func TestFlightSellerApprovalNeedsPapers(t *testing.T) {
 		t.Fatal(err)
 	}
 	must(string(raw))
+	raw136, err := os.ReadFile("../../migrations/136_flight_iata_required.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(string(raw136))
 	var listings int
 	if db.QueryRow(ctx, `SELECT count(*) FROM provider_listings WHERE status='approved'`).Scan(&listings); listings != 1 {
 		t.Fatal("the migration must not change existing listings")
@@ -62,6 +67,8 @@ func TestFlightSellerApprovalNeedsPapers(t *testing.T) {
 	paper("ncaa_licence", "pending", "2999-01-01")
 	blocked(`UPDATE provider_organizations SET verification_status='approved' WHERE id=$1`, agency) // the latest one counts
 	paper("ncaa_licence", "approved", "2999-01-01")
+	blocked(`UPDATE provider_organizations SET verification_status='approved' WHERE id=$1`, agency) // IATA missing
+	paper("iata_certificate", "approved", nil)
 	must(`UPDATE provider_organizations SET verification_status='approved' WHERE id=$1`, agency)
 
 	// Flight listings: only from a flight seller with approved papers.

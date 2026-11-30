@@ -140,6 +140,11 @@ func TestFlightSellerChecklistAndApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	safetyExec(t, db, string(raw))
+	raw136, err := os.ReadFile("../../migrations/136_flight_iata_required.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	safetyExec(t, db, string(raw136))
 	p, owner := uuid.NewString(), uuid.NewString()
 	safetyExec(t, db, `INSERT INTO users(id,full_name)VALUES($1,'Agent')`, owner)
 	safetyExec(t, db, `INSERT INTO provider_organizations(id,owner_user_id,business_name,verification_status,is_flight_seller)VALUES($1,$2,'Sky Agency','pending',true)`, p, owner)
@@ -170,7 +175,7 @@ func TestFlightSellerChecklistAndApproval(t *testing.T) {
 		Optional []string `json:"optional_documents"`
 		Flight   bool     `json:"is_flight_seller"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || !body.Flight || strings.Join(body.Required, ",") != "government_id,cac_certificate,ncaa_licence" || strings.Join(body.Optional, ",") != "iata_certificate,nanta_certificate" {
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || !body.Flight || strings.Join(body.Required, ",") != "government_id,cac_certificate,ncaa_licence,iata_certificate" || strings.Join(body.Optional, ",") != "nanta_certificate" {
 		t.Fatal("flight seller checklist", body, err)
 	}
 	resp.Body.Close()
@@ -180,5 +185,7 @@ func TestFlightSellerChecklistAndApproval(t *testing.T) {
 	safetyExec(t, db, `INSERT INTO provider_verification_documents(provider_id,document_type,status,expires_on)VALUES($1,'ncaa_licence','approved',CURRENT_DATE-1)`, p)
 	approve(409) // expired licence
 	safetyExec(t, db, `INSERT INTO provider_verification_documents(provider_id,document_type,status,expires_on)VALUES($1,'ncaa_licence','approved',CURRENT_DATE+200)`, p)
+	approve(409) // IATA accreditation missing
+	safetyExec(t, db, `INSERT INTO provider_verification_documents(provider_id,document_type,status)VALUES($1,'iata_certificate','approved')`, p)
 	approve(204)
 }

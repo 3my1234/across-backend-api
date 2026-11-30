@@ -127,6 +127,7 @@ func TestFlightCardsEndToEnd(t *testing.T) {
 	must(`ALTER TABLE provider_organizations ADD COLUMN is_driver boolean DEFAULT false,ADD COLUMN updated_at timestamptz;
  CREATE TABLE provider_verification_documents(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),provider_id uuid,document_type text,status text DEFAULT 'pending',expires_on date,created_at timestamptz DEFAULT now())`)
 	migrate("133_flight_sellers.sql")
+	migrate("136_flight_iata_required.sql")
 	good := `{"flight_type":"local","from_city":"Abuja","to_city":"Lagos","price":140000,"discount_price":125000}`
 
 	// Flight sellers only: a business that has not chosen "I sell flight tickets" cannot add routes.
@@ -136,7 +137,7 @@ func TestFlightCardsEndToEnd(t *testing.T) {
 	communityCall(t, app, "POST", "/seller", owner, `{"on":true}`, 200)
 	communityCall(t, app, "POST", "/seller", stranger, `{"on":true}`, 200)
 	papers := func(p string) {
-		must(`INSERT INTO provider_verification_documents(provider_id,document_type,status,expires_on) VALUES($1,'government_id','approved',NULL),($1,'cac_certificate','approved',NULL),($1,'ncaa_licence','approved',CURRENT_DATE+30)`, p)
+		must(`INSERT INTO provider_verification_documents(provider_id,document_type,status,expires_on) VALUES($1,'government_id','approved',NULL),($1,'cac_certificate','approved',NULL),($1,'ncaa_licence','approved',CURRENT_DATE+30),($1,'iata_certificate','approved',NULL)`, p)
 	}
 	papers(provider)
 	papers(rival)

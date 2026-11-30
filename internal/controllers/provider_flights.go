@@ -20,7 +20,7 @@ import (
 const flightListingSQL = "(l.category||' '||l.title) ~* '(^|[^a-z])(flights?|airlines?|airways|air tickets?|travel agenc(y|ies))([^a-z]|$)'"
 
 // flightSellerSQL: only businesses that chose "I sell flight tickets" and have an approved
-// ID, CAC certificate and current NCAA licence are shown to customers (migration 133).
+// ID, CAC certificate, current NCAA licence and IATA accreditation are shown to customers (migration 133).
 const flightSellerSQL = "p.is_flight_seller AND flight_documents_approved(p.id)"
 const flightRouteLimit = 60
 const flightPendingLimit = 10
@@ -164,7 +164,7 @@ func (m *ProviderMarketplaceController) ownFlightListing(ctx context.Context, c 
 		return fiber.NewError(422, "Flight prices are only for flight services")
 	}
 	if !seller {
-		return fiber.NewError(422, "Turn on \"I sell flight tickets\" in My documents and upload your CAC certificate and NCAA licence first.")
+		return fiber.NewError(422, "Turn on \"I sell flight tickets\" in My documents and upload your CAC certificate, NCAA licence and IATA accreditation first.")
 	}
 	c.Set("Cache-Control", "private, no-store")
 	return nil

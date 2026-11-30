@@ -452,7 +452,7 @@ func (m *ProviderMarketplaceController) listVerificationDocuments(c *fiber.Ctx, 
 	}
 	required, optional := []string{"government_id"}, []string{}
 	if isFlightSeller {
-		required, optional = []string{"government_id", "cac_certificate", "ncaa_licence"}, []string{"iata_certificate", "nanta_certificate"}
+		required, optional = []string{"government_id", "cac_certificate", "ncaa_licence", "iata_certificate"}, []string{"nanta_certificate"}
 	}
 	if isDriver {
 		if err := m.db.QueryRow(c.Context(), `SELECT array_agg(document_type) FROM driver_required_documents($1::uuid)`, providerID).Scan(&required); err != nil {
