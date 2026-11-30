@@ -139,7 +139,7 @@ func (s *Store) Process(ctx context.Context, provider, token, product, base stri
 			return result, nil
 		}
 		var conflict bool
-		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM provider_subscriptions WHERE provider_id=$1::uuid AND ((status='active' AND current_period_end>now()) OR (billing_provider='flutterwave' AND billing_mode='recurring' AND status IN('pending','active','past_due','grace') AND NOT EXISTS(SELECT 1 FROM provider_renewal_preferences r WHERE r.provider_id=provider_subscriptions.provider_id AND r.renewal_status='stopped'))))
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM provider_subscriptions WHERE provider_id=$1::uuid AND ((status='active' AND current_period_end>now() AND billing_provider<>'free_month') OR (billing_provider='flutterwave' AND billing_mode='recurring' AND status IN('pending','active','past_due','grace') AND NOT EXISTS(SELECT 1 FROM provider_renewal_preferences r WHERE r.provider_id=provider_subscriptions.provider_id AND r.renewal_status='stopped'))))
    OR EXISTS(SELECT 1 FROM play_provider_purchases WHERE provider_id=$1::uuid AND auto_renews)
    OR EXISTS(SELECT 1 FROM provider_renewal_preferences WHERE provider_id=$1::uuid AND renewal_status='uncertain')`, provider).Scan(&conflict); err != nil {
 			return Result{}, errors.New("Billing storage is unavailable")
@@ -282,7 +282,7 @@ func (s *Store) Prepare(ctx context.Context, provider, product, base string) err
 	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM provider_organizations o JOIN users u ON u.id=o.owner_user_id
  JOIN play_provider_products m ON m.product_id=$2 AND m.base_plan_id=$3 JOIN provider_subscription_plans p ON p.id=m.plan_id
  WHERE o.id=$1::uuid AND o.is_active AND o.verification_status='approved' AND u.is_active AND u.email_verified AND m.enabled AND p.is_active)
- AND NOT EXISTS(SELECT 1 FROM provider_subscriptions s WHERE s.provider_id=$1::uuid AND (s.status='pending' OR (s.status='active' AND s.current_period_end>now()) OR (s.billing_provider='flutterwave' AND s.billing_mode='recurring' AND s.status IN('active','past_due','grace') AND NOT EXISTS(SELECT 1 FROM provider_renewal_preferences r WHERE r.provider_id=s.provider_id AND r.renewal_status='stopped'))))
+ AND NOT EXISTS(SELECT 1 FROM provider_subscriptions s WHERE s.provider_id=$1::uuid AND (s.status='pending' OR (s.status='active' AND s.current_period_end>now() AND s.billing_provider<>'free_month') OR (s.billing_provider='flutterwave' AND s.billing_mode='recurring' AND s.status IN('active','past_due','grace') AND NOT EXISTS(SELECT 1 FROM provider_renewal_preferences r WHERE r.provider_id=s.provider_id AND r.renewal_status='stopped'))))
  AND NOT EXISTS(SELECT 1 FROM play_provider_purchases WHERE provider_id=$1::uuid AND auto_renews)
  AND NOT EXISTS(SELECT 1 FROM provider_renewal_preferences WHERE provider_id=$1::uuid AND renewal_status='uncertain')
  AND NOT EXISTS(SELECT 1 FROM play_provider_checkout_intents WHERE provider_id=$1::uuid AND expires_at>now())`, provider, product, base).Scan(&eligible)
