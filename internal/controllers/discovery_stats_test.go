@@ -25,7 +25,7 @@ func TestAdvertStatsViewsAskedAndStars(t *testing.T) {
 	exec(`INSERT INTO users(id,full_name) VALUES($1,'Owner')`, owner)
 	exec(`INSERT INTO provider_organizations(id,owner_user_id,business_name,verification_status) VALUES($1,$2,'Shop','approved')`, provider, owner)
 	exec(`INSERT INTO provider_members(provider_id,user_id,role) VALUES($1,$2,'owner')`, provider, owner)
-	exec(`INSERT INTO provider_subscription_plans(id,code,listing_limit,badge_tier) VALUES($1,'provider-diamond',60,'gold')`, plan)
+	exec(`INSERT INTO provider_subscription_plans(id,code,listing_limit,badge_tier) VALUES($1,'provider-diamond',60,'diamond')`, plan)
 	exec(`INSERT INTO provider_subscriptions(id,provider_id,plan_id,status,current_period_end) VALUES($1,$2,$3,'active',now()+interval '1 month')`, sub, provider, plan)
 	exec(`INSERT INTO provider_subscription_payments VALUES($1,5000,'NGN')`, sub)
 	exec(`INSERT INTO products(id,provider_id,title,is_active,moderation_status,published_at) VALUES($1,$2,'Shoes',true,'approved',now())`, product, provider)

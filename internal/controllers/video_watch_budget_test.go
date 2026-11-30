@@ -2,7 +2,6 @@ package controllers
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -13,27 +12,21 @@ import (
 )
 
 func TestTierVideoAllowancesAndWatchBudget(t *testing.T) {
-	db := durableVideoDB(t)
+	db := durableVideoDB(t, "129_tier_video_allowances.sql")
 	ctx := context.Background()
-	raw, err := os.ReadFile("../../migrations/129_tier_video_allowances.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.Exec(ctx, string(raw)); err != nil {
-		t.Fatal(err)
-	}
-	// Per-tier allowances (fixture: provider-diamond plan code = gold, provider-business = diamond).
+	var err error
+	// Per-tier allowances (fixture: provider-diamond plan code = diamond, provider-business = gold).
 	for _, tc := range []struct {
 		tier                                    string
 		perListing, perProvider, seconds, watch int
-	}{{"gold", 3, 20, 180, 2000}, {"diamond", 2, 10, 120, 1000}, {"silver", 0, 5, 180, 0}} {
+	}{{"diamond", 3, 20, 180, 2000}, {"gold", 2, 10, 120, 1000}, {"silver", 0, 5, 180, 0}} {
 		var v, p, s, w int
 		if err = db.QueryRow(ctx, `SELECT (b->>'max_videos')::int,(b->>'max_provider_videos')::int,(b->>'max_video_seconds')::int,(b->>'video_watch_minutes')::int FROM provider_tier_benefits($1) b`, tc.tier).Scan(&v, &p, &s, &w); err != nil {
 			t.Fatal(err)
 		}
-		if tc.tier == "diamond" {
+		if tc.tier == "gold" {
 			var enabled bool
-			_ = db.QueryRow(ctx, `SELECT diamond_enabled FROM provider_video_launch_policy`).Scan(&enabled)
+			_ = db.QueryRow(ctx, `SELECT gold_enabled FROM provider_video_launch_policy`).Scan(&enabled)
 			if !enabled {
 				tc.perListing = 0
 			}
@@ -62,7 +55,7 @@ func TestTierVideoAllowancesAndWatchBudget(t *testing.T) {
 		t.Fatal("cumulative watch report", err, stored)
 	}
 	// Reaching the plan allowance switches this provider to tap-to-play.
-	if _, err = db.Exec(ctx, `UPDATE provider_video_launch_policy SET gold_watch_minutes=1`); err != nil {
+	if _, err = db.Exec(ctx, `UPDATE provider_video_launch_policy SET diamond_watch_minutes=1`); err != nil {
 		t.Fatal(err)
 	}
 	if !d.videoBudgetExceeded(ctx, items)[provider] {

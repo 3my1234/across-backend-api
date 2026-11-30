@@ -28,7 +28,7 @@ func TestDiscoverySponsoredViewerSeekAndEligibility(t *testing.T) {
 	provider, owner, plan, sub := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	exec(`INSERT INTO users(id,full_name) VALUES($1,'Test owner')`, owner)
 	exec(`INSERT INTO provider_organizations(id,owner_user_id,business_name,verification_status) VALUES($1,$2,'Sponsored business','approved')`, provider, owner)
-	exec(`INSERT INTO provider_subscription_plans(id,code,listing_limit,badge_tier) VALUES($1,'provider-diamond',60,'gold')`, plan)
+	exec(`INSERT INTO provider_subscription_plans(id,code,listing_limit,badge_tier) VALUES($1,'provider-diamond',60,'diamond')`, plan)
 	exec(`INSERT INTO provider_subscriptions(id,provider_id,plan_id,status,current_period_end) VALUES($1,$2,$3,'active',now()+interval '1 month')`, sub, provider, plan)
 	exec(`INSERT INTO provider_subscription_payments VALUES($1,5000,'NGN')`, sub)
 	for i := 0; i < 28; i++ {

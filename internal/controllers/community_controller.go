@@ -469,7 +469,7 @@ func (s *CommunityController) lockMember(ctx context.Context, tx pgx.Tx, room, a
 			}
 		}
 		var eligible bool
-		err = tx.QueryRow(ctx, `SELECT verified AND paid_active AND badge_tier IN('bronze','silver','gold','diamond') AND EXISTS(SELECT 1 FROM provider_subscriptions sub WHERE sub.provider_id=$1::uuid AND sub.status='active' AND sub.current_period_end>clock_timestamp() AND (sub.starts_at IS NULL OR sub.starts_at<=clock_timestamp()) AND EXISTS(SELECT 1 FROM provider_subscription_payments pay WHERE pay.subscription_id=sub.id AND pay.amount>0 AND pay.currency_code='NGN')) FROM provider_public_identity WHERE provider_id=$1::uuid`, provider).Scan(&eligible)
+		err = tx.QueryRow(ctx, `SELECT verified AND paid_active AND badge_tier IN('bronze','silver','diamond','gold') AND EXISTS(SELECT 1 FROM provider_subscriptions sub WHERE sub.provider_id=$1::uuid AND sub.status='active' AND sub.current_period_end>clock_timestamp() AND (sub.starts_at IS NULL OR sub.starts_at<=clock_timestamp()) AND EXISTS(SELECT 1 FROM provider_subscription_payments pay WHERE pay.subscription_id=sub.id AND pay.amount>0 AND pay.currency_code='NGN')) FROM provider_public_identity WHERE provider_id=$1::uuid`, provider).Scan(&eligible)
 		if err != nil || !eligible {
 			return "", "", "", fiber.NewError(402, "Renew your paid plan before sending Town Hall messages or offers")
 		}

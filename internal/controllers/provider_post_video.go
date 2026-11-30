@@ -117,7 +117,7 @@ func (m *ProviderMarketplaceController) CompletePostVideo(c *fiber.Ctx) error {
 		return fiber.NewError(503, "Video uploads are temporarily paused. Your published videos remain available.")
 	}
 	if policy.Videos == 0 {
-		return fiber.NewError(403, "Diamond or Gold is required to upload videos.")
+		return fiber.NewError(403, "Gold or Diamond is required to upload videos.")
 	}
 	if _, err = exec.LookPath("ffprobe"); err != nil {
 		return fiber.NewError(503, "Video verification is temporarily unavailable. Please try again later.")

@@ -42,14 +42,14 @@ func postPolicy(tier string) providerPostPolicy {
 		p.Rooms = 5
 		p.Weight = 2
 		p.Visibility = "standard"
-	case "diamond":
+	case "gold":
 		p.Posts = 25
 		p.Images = 8
 		p.Rooms = 8
 		p.Weight = 3
 		p.Videos = 2
 		p.Visibility = "enhanced"
-	case "gold":
+	case "diamond":
 		p.Posts = 60
 		p.Images = 12
 		p.Rooms = 10
@@ -137,9 +137,9 @@ func mergedPlanPolicy(code string, limit int, raw []byte) providerPostPolicy {
 	// Jobs have a separate active allowance, including one free place on legacy plans.
 	p.JobLimit = 1
 	switch providerPlanTier(code) {
-	case "diamond":
-		p.JobLimit = 5
 	case "gold":
+		p.JobLimit = 5
+	case "diamond":
 		p.JobLimit = 10
 	}
 	return p

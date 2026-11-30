@@ -42,6 +42,7 @@ func TestLaunchVideoPolicyPreservesPublishedAndRejectsNewDiamond(t *testing.T) {
 		t.Fatal(err)
 	}
 	must(string(migration))
+	applyMetalOrderSwap(t, db)
 	must(`UPDATE products SET moderation_status='approved' WHERE id=$1`, id)
 	must(`UPDATE products SET image_urls=ARRAY['https://fixture.test/new.jpg'] WHERE id=$1`, id)
 	var retained string
@@ -50,12 +51,12 @@ func TestLaunchVideoPolicyPreservesPublishedAndRejectsNewDiamond(t *testing.T) {
 	}
 	m := &ProviderMarketplaceController{db: db}
 	if err = m.checkPostUpload(ctx, provider, "", "", "post_video"); err == nil {
-		t.Fatal("new Diamond upload allowed")
+		t.Fatal("new Gold upload allowed")
 	}
 	newURL := "https://fixture.test/new.mp4"
 	must(`INSERT INTO provider_post_video_assets VALUES($1,$2,30,100,now())`, newURL, provider)
 	if _, err = db.Exec(ctx, `UPDATE products SET factory_details=jsonb_build_object('video_urls',jsonb_build_array($2::text)) WHERE id=$1`, id, newURL); err == nil {
-		t.Fatal("new Diamond video attached")
+		t.Fatal("new Gold video attached")
 	}
 	must(`UPDATE products SET factory_details='{"video_urls":[]}' WHERE id=$1`, id)
 }
@@ -75,6 +76,7 @@ func TestLaunchVideoPolicyAtomicMixedProviderQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	must(string(migration))
+	applyMetalOrderSwap(t, db)
 	for i := 0; i < 6; i++ {
 		must(`INSERT INTO provider_post_video_assets VALUES($1,$2,30,100,now())`, fmt.Sprintf("https://fixture.test/%d.mp4", i), provider)
 	}
@@ -127,7 +129,8 @@ func TestLaunchVideoPolicyMatrixAndConfigurableDiamond(t *testing.T) {
 	if _, err = db.Exec(ctx, string(raw)); err != nil {
 		t.Fatal(err)
 	}
-	for _, tier := range []string{"", "bronze", "silver", "diamond", "gold"} {
+	applyMetalOrderSwap(t, db)
+	for _, tier := range []string{"", "bronze", "silver", "gold", "diamond"} {
 		var raw []byte
 		if err = db.QueryRow(ctx, `SELECT provider_tier_benefits($1)`, tier).Scan(&raw); err != nil {
 			t.Fatal(err)
@@ -137,7 +140,7 @@ func TestLaunchVideoPolicyMatrixAndConfigurableDiamond(t *testing.T) {
 			t.Fatal(err)
 		}
 		expected := 0
-		if tier == "gold" {
+		if tier == "diamond" {
 			expected = 1
 		}
 		if policy.Videos != expected || policy.VideoSeconds != 30 || policy.ProviderVideos != 5 || policy.VideoBytes != 52428800 {
@@ -148,11 +151,11 @@ func TestLaunchVideoPolicyMatrixAndConfigurableDiamond(t *testing.T) {
 			t.Fatal("unrelated entitlements changed")
 		}
 	}
-	if _, err = db.Exec(ctx, `UPDATE provider_video_launch_policy SET diamond_enabled=true`); err != nil {
+	if _, err = db.Exec(ctx, `UPDATE provider_video_launch_policy SET gold_enabled=true`); err != nil {
 		t.Fatal(err)
 	}
 	var videos int
-	if err = db.QueryRow(ctx, `SELECT (provider_tier_benefits('diamond')->>'max_videos')::int`).Scan(&videos); err != nil || videos != 1 {
+	if err = db.QueryRow(ctx, `SELECT (provider_tier_benefits('gold')->>'max_videos')::int`).Scan(&videos); err != nil || videos != 1 {
 		t.Fatal("future policy config ignored", err)
 	}
 }
@@ -167,6 +170,7 @@ func TestLaunchVideoReservationLimitsRecoveryAndIdempotentCompletion(t *testing.
 	if _, err = db.Exec(ctx, string(raw)); err != nil {
 		t.Fatal(err)
 	}
+	applyMetalOrderSwap(t, db)
 	_, provider, sub := tierProvider(t, db, "provider-diamond")
 	_, other, _ := tierProvider(t, db, "provider-diamond")
 	m := &ProviderMarketplaceController{db: db}
@@ -259,6 +263,7 @@ func installLaunchVideoBenefitsTest(t *testing.T, db *pgxpool.Pool) {
 	if _, err = db.Exec(context.Background(), prefix); err != nil {
 		t.Fatal(err)
 	}
+	applyMetalOrderSwap(t, db)
 }
 
 func TestLaunchVideoDeliveryRedirectNeverProxiesBytes(t *testing.T) {
@@ -316,6 +321,7 @@ func TestLaunchVideoActualVerificationAndCompletionRetry(t *testing.T) {
 	if _, err = db.Exec(ctx, string(raw)); err != nil {
 		t.Fatal(err)
 	}
+	applyMetalOrderSwap(t, db)
 	user, provider, sub := tierProvider(t, db, "provider-diamond")
 	cfg := config.Config{PublicBaseURL: "https://api.example.test", AWSRegion: "eu-north-1", AWSAccessKeyID: "synthetic", AWSSecretAccessKey: "synthetic", S3BucketName: "synthetic"}
 	calls := 0

@@ -128,9 +128,9 @@ func providerPlanTier(code string) string {
 	case "provider-growth":
 		return "silver"
 	case "provider-business":
-		return "diamond"
-	case "provider-diamond":
 		return "gold"
+	case "provider-diamond":
+		return "diamond"
 	}
 	return ""
 }

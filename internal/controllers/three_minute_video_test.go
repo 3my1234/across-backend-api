@@ -20,10 +20,10 @@ func TestLaunchVideoThreeMinuteMigrationPreservesQuotas(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, gold, _ := tierProvider(t, db, "provider-diamond")
+	_, diamond, _ := tierProvider(t, db, "provider-diamond")
 	old := "https://fixture.test/retained.mp4"
-	run(`INSERT INTO provider_post_video_assets VALUES($1,$2,60,100,now())`, old, gold)
-	run(`INSERT INTO products(id,provider_id,moderation_status,factory_details) VALUES(gen_random_uuid(),$1,'approved',jsonb_build_object('video_urls',jsonb_build_array($2::text)))`, gold, old)
+	run(`INSERT INTO provider_post_video_assets VALUES($1,$2,60,100,now())`, old, diamond)
+	run(`INSERT INTO products(id,provider_id,moderation_status,factory_details) VALUES(gen_random_uuid(),$1,'approved',jsonb_build_object('video_urls',jsonb_build_array($2::text)))`, diamond, old)
 	run(`CREATE TABLE admins(id uuid PRIMARY KEY);ALTER TABLE provider_conversations ADD CONSTRAINT conversation_subject_check CHECK(num_nonnulls(listing_id,product_id)=1)`)
 	for _, name := range []string{"111_launch_video_allowances.sql", "117_provider_jobs.sql", "119_three_minute_provider_videos.sql"} {
 		sql, err := os.ReadFile("../../migrations/" + name)
@@ -32,18 +32,19 @@ func TestLaunchVideoThreeMinuteMigrationPreservesQuotas(t *testing.T) {
 		}
 		run(string(sql))
 	}
+	applyMetalOrderSwap(t, db)
 	var seconds, perListing, total int
 	if err := db.QueryRow(ctx, `SELECT max_seconds,videos_per_listing,videos_per_provider FROM provider_video_launch_policy`).Scan(&seconds, &perListing, &total); err != nil || seconds != 180 || perListing != 1 || total != 5 {
 		t.Fatal("unexpected quota change", seconds, perListing, total, err)
 	}
 	asset := "https://fixture.test/three-minutes.mp4"
-	run(`INSERT INTO provider_post_video_assets VALUES($1,$2,180,100,now())`, asset, gold)
-	run(`INSERT INTO provider_listings(id,provider_id,status,attributes) VALUES(gen_random_uuid(),$1,'draft',jsonb_build_object('video_urls',jsonb_build_array($2::text)))`, gold, asset)
-	if _, err := db.Exec(ctx, `INSERT INTO provider_post_video_assets VALUES('https://fixture.test/too-long',$1,181,100,now())`, gold); err == nil {
+	run(`INSERT INTO provider_post_video_assets VALUES($1,$2,180,100,now())`, asset, diamond)
+	run(`INSERT INTO provider_listings(id,provider_id,status,attributes) VALUES(gen_random_uuid(),$1,'draft',jsonb_build_object('video_urls',jsonb_build_array($2::text)))`, diamond, asset)
+	if _, err := db.Exec(ctx, `INSERT INTO provider_post_video_assets VALUES('https://fixture.test/too-long',$1,181,100,now())`, diamond); err == nil {
 		t.Fatal("181s asset accepted")
 	}
 	var retained int
-	if err := db.QueryRow(ctx, `SELECT count(*) FROM products WHERE provider_id=$1 AND factory_details->'video_urls' @> jsonb_build_array($2::text)`, gold, old).Scan(&retained); err != nil || retained != 1 {
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM products WHERE provider_id=$1 AND factory_details->'video_urls' @> jsonb_build_array($2::text)`, diamond, old).Scan(&retained); err != nil || retained != 1 {
 		t.Fatal("published media lost", err)
 	}
 	_, bronze, _ := tierProvider(t, db, "provider-monthly")
@@ -81,10 +82,10 @@ func TestLaunchVideoThreeMinuteMigrationPreservesQuotas(t *testing.T) {
 		t.Fatal("product capacity weakened")
 	}
 	extraAsset := "https://fixture.test/three-minutes-after-jobs.mp4"
-	run(`INSERT INTO provider_post_video_assets VALUES($1,$2,180,100,now())`, extraAsset, gold)
-	run(`INSERT INTO products(id,provider_id,factory_details) VALUES(gen_random_uuid(),$1,jsonb_build_object('video_urls',jsonb_build_array($2::text)))`, gold, extraAsset)
+	run(`INSERT INTO provider_post_video_assets VALUES($1,$2,180,100,now())`, extraAsset, diamond)
+	run(`INSERT INTO products(id,provider_id,factory_details) VALUES(gen_random_uuid(),$1,jsonb_build_object('video_urls',jsonb_build_array($2::text)))`, diamond, extraAsset)
 	run(`UPDATE provider_video_launch_policy SET max_seconds=120`)
-	if _, err := db.Exec(ctx, `INSERT INTO products(id,provider_id,factory_details) VALUES(gen_random_uuid(),$1,jsonb_build_object('video_urls',jsonb_build_array($2::text)))`, gold, asset); err == nil {
+	if _, err := db.Exec(ctx, `INSERT INTO products(id,provider_id,factory_details) VALUES(gen_random_uuid(),$1,jsonb_build_object('video_urls',jsonb_build_array($2::text)))`, diamond, asset); err == nil {
 		t.Fatal("current lower video policy bypassed")
 	}
 }

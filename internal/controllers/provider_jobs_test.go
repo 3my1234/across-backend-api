@@ -44,6 +44,7 @@ func jobsDB117(t *testing.T, before ...func(*pgxpool.Pool)) *pgxpool.Pool {
 	}
 	// The exact existing tier function; no paid subscriptions are needed by this fixture.
 	safetyExec(t, db, strings.Split(string(raw), "UPDATE provider_subscription_plans")[0])
+	applyMetalOrderSwap(t, db)
 	safetyExec(t, db, `CREATE FUNCTION provider_current_benefits(provider uuid) RETURNS jsonb LANGUAGE sql STABLE AS $$SELECT provider_tier_benefits(tier) FROM provider_organizations WHERE id=provider$$;`)
 	for _, name := range []string{"041_provider_conversations.sql", "064_product_payment_options_and_chat_images.sql", "074_chat_history_revision.sql", "088_chat_location_pins.sql", "099_provider_conversation_threads.sql", "117_provider_jobs.sql", "123_job_photos.sql"} {
 		if name == "117_provider_jobs.sql" {
@@ -57,6 +58,7 @@ func jobsDB117(t *testing.T, before ...func(*pgxpool.Pool)) *pgxpool.Pool {
 		}
 		safetyExec(t, db, string(raw))
 	}
+	applyMetalOrderSwap(t, db)
 	safetyExec(t, db, `CREATE TRIGGER capacity BEFORE INSERT OR UPDATE ON products FOR EACH ROW EXECUTE FUNCTION enforce_provider_listing_capacity();
  CREATE TRIGGER slot BEFORE INSERT OR UPDATE ON products FOR EACH ROW EXECUTE FUNCTION assign_provider_post_slot();
  CREATE TRIGGER capacity BEFORE INSERT OR UPDATE ON provider_listings FOR EACH ROW EXECUTE FUNCTION enforce_provider_listing_capacity();
@@ -81,6 +83,7 @@ func jobsIndependentMigration(t *testing.T, db *pgxpool.Pool) {
 		}
 		safetyExec(t, db, string(raw))
 	}
+	applyMetalOrderSwap(t, db)
 
 	if err := appdb.VerifyJobsSchema(context.Background(), db); err != nil {
 		t.Fatal(err)
@@ -548,7 +551,7 @@ func TestJobTierPlacesAndLegacyOverage(t *testing.T) {
 	safetyExec(t, db, `UPDATE provider_jobs SET status='filled' WHERE id=$1`, b["id"])
 	jobsStatus(t, app, owner, fresh, "published", 200)
 	// Tier-based jobs are independent even when the product/service allowance is full.
-	for _, tier := range []string{"free", "bronze", "silver", "diamond", "gold"} {
+	for _, tier := range []string{"free", "bronze", "silver", "gold", "diamond"} {
 		t.Run(tier, func(t *testing.T) {
 			actor, p := jobsActor(t, db, tier)
 			var cap int
@@ -560,10 +563,10 @@ func TestJobTierPlacesAndLegacyOverage(t *testing.T) {
 			}
 			allowance := jobsCall(t, app, "GET", "/owner/allowance", actor, nil, 200)
 			jobLimit := 1
-			if tier == "diamond" {
+			if tier == "gold" {
 				jobLimit = 5
 			}
-			if tier == "gold" {
+			if tier == "diamond" {
 				jobLimit = 10
 			}
 			if allowance["limit"] != float64(jobLimit) || allowance["remaining"] != float64(jobLimit) {
@@ -607,7 +610,7 @@ func TestJobPaidTierConcurrentPublishesAndExpiry(t *testing.T) {
 	for _, tc := range []struct {
 		tier string
 		cap  int
-	}{{"diamond", 5}, {"gold", 10}} {
+	}{{"gold", 5}, {"diamond", 10}} {
 		t.Run(tc.tier, func(t *testing.T) {
 			owner, provider := jobsActor(t, db, tc.tier)
 			jobs := []map[string]any{}

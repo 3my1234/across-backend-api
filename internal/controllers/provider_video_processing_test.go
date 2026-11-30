@@ -20,10 +20,10 @@ import (
 	"time"
 )
 
-func durableVideoDB(t *testing.T) *pgxpool.Pool {
+func durableVideoDB(t *testing.T, later ...string) *pgxpool.Pool {
 	t.Helper()
 	db := tierEntitlementDB(t, nil)
-	for _, name := range []string{"111_launch_video_allowances.sql", "112_durable_video_processing.sql", "128_cloudflare_stream_videos.sql"} {
+	for _, name := range append([]string{"111_launch_video_allowances.sql", "112_durable_video_processing.sql", "128_cloudflare_stream_videos.sql"}, later...) {
 		raw, err := os.ReadFile("../../migrations/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -32,6 +32,7 @@ func durableVideoDB(t *testing.T) *pgxpool.Pool {
 			t.Fatal(err)
 		}
 	}
+	applyMetalOrderSwap(t, db)
 	return db
 }
 func TestDurableVideoClaimsGlobalBoundRecoveryAndExhaustion(t *testing.T) {

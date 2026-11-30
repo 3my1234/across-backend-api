@@ -31,7 +31,7 @@ func (m *ProviderMarketplaceController) reserveProviderVideo(ctx context.Context
 		return fiber.NewError(503, "Video uploads are temporarily paused.")
 	}
 	if allowed == 0 {
-		return fiber.NewError(403, "New video uploads require Gold.")
+		return fiber.NewError(403, "New video uploads require Diamond.")
 	}
 	if size <= 0 || size > min(maxFile, maxPostVideoBytes) {
 		return fiber.NewError(422, "Supply a valid video file_size within your current upload allowance.")

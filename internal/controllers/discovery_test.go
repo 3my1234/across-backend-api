@@ -17,7 +17,7 @@ import (
 )
 
 func TestDiscoveryRankingDiversityAndRelevance(t *testing.T) {
-	items := []discoveryItem{{Kind: "product", ID: "a", Provider: "one", Paid: true, Promote: true, Tier: "bronze", Priority: 1, Score: 40}, {Kind: "service", ID: "b", Provider: "two", Paid: true, Promote: true, Tier: "diamond", Priority: 1, Score: 40}, {Kind: "product", ID: "c", Provider: "one", Paid: true, Promote: true, Tier: "diamond", Priority: 3, Score: 1}, {Kind: "service", ID: "d", Provider: "free", Promote: true, Priority: 1, Score: 100}}
+	items := []discoveryItem{{Kind: "product", ID: "a", Provider: "one", Paid: true, Promote: true, Tier: "bronze", Priority: 1, Score: 40}, {Kind: "service", ID: "b", Provider: "two", Paid: true, Promote: true, Tier: "gold", Priority: 1, Score: 40}, {Kind: "product", ID: "c", Provider: "one", Paid: true, Promote: true, Tier: "gold", Priority: 3, Score: 1}, {Kind: "service", ID: "d", Provider: "free", Promote: true, Priority: 1, Score: 100}}
 	ranked := rankDiscovery(items, "similar", "same", 8)
 	if len(ranked) != 3 || ranked[0].ID != "d" {
 		t.Fatal(ranked)
@@ -27,14 +27,14 @@ func TestDiscoveryRankingDiversityAndRelevance(t *testing.T) {
 			t.Fatal("irrelevant paid priority or repeat provider", item)
 		}
 	}
-	diamond := 0
+	gold := 0
 	for i := 0; i < 1000; i++ {
-		if rankDiscovery(items[:2], "promoted", fmt.Sprint(i), 1)[0].Tier == "diamond" {
-			diamond++
+		if rankDiscovery(items[:2], "promoted", fmt.Sprint(i), 1)[0].Tier == "gold" {
+			gold++
 		}
 	}
-	if diamond < 650 || diamond > 950 {
-		t.Fatalf("weighted opportunity: %d", diamond)
+	if gold < 650 || gold > 950 {
+		t.Fatalf("weighted opportunity: %d", gold)
 	}
 	if rankDiscovery(items, "promoted", "stable", 1)[0].ID != rankDiscovery(items, "promoted", "stable", 1)[0].ID {
 		t.Fatal("unstable refresh")
@@ -88,7 +88,7 @@ func TestDiscoveryPostgresEligibilityControlsAndMetrics(t *testing.T) {
 	}
 	providerIDs, users, products, services := []string{}, []string{}, []string{}, []string{}
 	plan := uuid.NewString()
-	exec(`INSERT INTO provider_subscription_plans(id,code,listing_limit,badge_tier) VALUES($1,'provider-diamond',40,'diamond')`, plan)
+	exec(`INSERT INTO provider_subscription_plans(id,code,listing_limit,badge_tier) VALUES($1,'provider-diamond',40,'gold')`, plan)
 	for i := 0; i < 12; i++ {
 		user, pid, product, service, sub := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 		providerIDs = append(providerIDs, pid)

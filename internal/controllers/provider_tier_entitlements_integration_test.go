@@ -19,7 +19,7 @@ func tierEntitlementDB(t *testing.T, before func(*pgxpool.Pool)) *pgxpool.Pool {
 		t.Fatal(err)
 	}
 	for i, code := range []string{"provider-monthly", "provider-growth", "provider-business", "provider-diamond"} {
-		if _, err := db.Exec(ctx, `INSERT INTO provider_subscription_plans(id,code,badge_tier,listing_limit,amount_ngn)VALUES($1,$2,$3,99,$4)`, uuid.NewString(), code, []string{"bronze", "silver", "gold", "diamond"}[i], []int{500, 1000, 2000, 5000}[i]); err != nil {
+		if _, err := db.Exec(ctx, `INSERT INTO provider_subscription_plans(id,code,badge_tier,listing_limit,amount_ngn)VALUES($1,$2,$3,99,$4)`, uuid.NewString(), code, []string{"bronze", "silver", "diamond", "gold"}[i], []int{500, 1000, 2000, 5000}[i]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -42,6 +42,7 @@ func tierEntitlementDB(t *testing.T, before func(*pgxpool.Pool)) *pgxpool.Pool {
 	if _, err = db.Exec(ctx, string(raw)); err != nil {
 		t.Fatal(err)
 	}
+	applyMetalOrderSwap(t, db)
 	return db
 }
 func tierProvider(t *testing.T, db *pgxpool.Pool, code string) (string, string, string) {
@@ -77,7 +78,7 @@ func TestTierEntitlementsMatrixCombinedMediaAndPaymentState(t *testing.T) {
 	for _, tc := range []struct {
 		code, tier                          string
 		posts, images, rooms, weight, price int
-	}{{"provider-monthly", "bronze", 3, 3, 3, 1, 500}, {"provider-growth", "silver", 10, 5, 5, 2, 1000}, {"provider-business", "diamond", 25, 8, 8, 3, 2000}, {"provider-diamond", "gold", 60, 12, 10, 5, 5000}} {
+	}{{"provider-monthly", "bronze", 3, 3, 3, 1, 500}, {"provider-growth", "silver", 10, 5, 5, 2, 1000}, {"provider-business", "gold", 25, 8, 8, 3, 2000}, {"provider-diamond", "diamond", 60, 12, 10, 5, 5000}} {
 		t.Run(tc.tier, func(t *testing.T) {
 			_, provider, sub := tierProvider(t, db, tc.code)
 			var raw []byte
@@ -399,7 +400,7 @@ func TestTierEntitlementsWeightedPromotion(t *testing.T) {
 	for _, tc := range []struct {
 		tier     string
 		min, max int
-	}{{"bronze", 400, 600}, {"silver", 580, 760}, {"diamond", 670, 830}, {"gold", 760, 920}} {
+	}{{"bronze", 400, 600}, {"silver", 580, 760}, {"gold", 670, 830}, {"diamond", 760, 920}} {
 		count := 0
 		for i := 0; i < 1000; i++ {
 			items := []discoveryItem{{Kind: "product", ID: "candidate", Provider: "one", Paid: true, Promote: true, Tier: tc.tier, Priority: 1, Score: 10}, {Kind: "product", ID: "baseline", Provider: "two", Paid: true, Promote: true, Tier: "bronze", Priority: 1, Score: 10}}

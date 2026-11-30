@@ -294,7 +294,7 @@ func (m *ProviderMarketplaceController) JobAllowance(c *fiber.Ctx) error {
 		remaining = 0
 	}
 	c.Set("Cache-Control", "private, no-store")
-	return c.JSON(fiber.Map{"limit": limit, "used": used, "remaining": remaining, "verified": verified, "photos_supported": true, "max_photos": 4, "note": "Active jobs have a separate plan allowance: Free, Bronze and Silver 1; Diamond 5; Gold 10. Drafts use no job place; closing, filling, expiry or removal releases it. Existing jobs stay in your history."})
+	return c.JSON(fiber.Map{"limit": limit, "used": used, "remaining": remaining, "verified": verified, "photos_supported": true, "max_photos": 4, "note": "Active jobs have a separate plan allowance: Free, Bronze and Silver 1; Gold 5; Diamond 10. Drafts use no job place; closing, filling, expiry or removal releases it. Existing jobs stay in your history."})
 }
 func (m *ProviderMarketplaceController) SaveJob(c *fiber.Ctx) error {
 	owner, err := m.jobsOwner(c)

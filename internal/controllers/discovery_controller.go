@@ -145,9 +145,9 @@ func discoveryRotation(item discoveryItem, placement, session string) float64 {
 		switch item.Tier {
 		case "silver":
 			weight = 2
-		case "gold":
-			weight = 5
 		case "diamond":
+			weight = 5
+		case "gold":
 			weight = 3
 		}
 		weight *= float64(max(item.Priority, 1))
@@ -458,7 +458,7 @@ const sponsoredViewerSQL = discoveryBaseSQL + `content AS MATERIALIZED (
  )` + discoveryProjectionSQL + ` AND i.paid_active AND COALESCE(ls.enabled,true) AND COALESCE(ps.enabled,true) ORDER BY c.id LIMIT 25`
 
 // videoBudgetExceeded lists providers whose in-app video watch time this month has
-// reached their plan allowance (Diamond/Gold policy columns). Errors fail open:
+// reached their plan allowance (Gold/Diamond policy columns). Errors fail open:
 // a monitoring hiccup must not break the feed.
 func (d *DiscoveryController) videoBudgetExceeded(ctx context.Context, items []discoveryItem) map[string]bool {
 	seen := map[string]bool{}
