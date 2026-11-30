@@ -46,7 +46,7 @@ func TestServiceReviewsOwnershipDiscoveryAndConcurrentTotals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range []string{"039_marketplace_location_reviews_notifications.sql", "058_service_review_totals.sql"} {
+	for _, file := range []string{"039_marketplace_location_reviews_notifications.sql", "058_service_review_totals.sql", "139_review_photos_helpful.sql"} {
 		raw, e := os.ReadFile(filepath.Join("..", "..", "migrations", file))
 		if e != nil {
 			t.Fatal(e)

@@ -37,7 +37,8 @@ func (rc *ReviewController) ListProductReviews(c *fiber.Ctx) error {
 	rows, err := rc.db.Query(c.Context(), `
 		SELECT r.id, r.rating, r.review_text, r.media_urls, r.created_at,
 			COALESCE(NULLIF(u.full_name, ''), 'Verified buyer'),
-			(r.user_id::text = $2)
+			(r.user_id::text = $2),
+			(SELECT count(*) FROM review_helpful_votes v WHERE v.review_kind='product' AND v.review_id=r.id)
 		FROM reviews r
 		JOIN users u ON u.id = r.user_id
 		WHERE r.product_id = $1
@@ -57,7 +58,8 @@ func (rc *ReviewController) ListProductReviews(c *fiber.Ctx) error {
 		var rating int
 		var createdAt time.Time
 		var isMine bool
-		if err := rows.Scan(&id, &rating, &reviewText, &mediaURLs, &createdAt, &author, &isMine); err != nil {
+		var helpful int
+		if err := rows.Scan(&id, &rating, &reviewText, &mediaURLs, &createdAt, &author, &isMine, &helpful); err != nil {
 			return err
 		}
 		reviews = append(reviews, fiber.Map{
@@ -68,6 +70,7 @@ func (rc *ReviewController) ListProductReviews(c *fiber.Ctx) error {
 			"created_at":  createdAt,
 			"author":      author,
 			"is_mine":     isMine,
+			"helpful_count": helpful,
 		})
 	}
 
@@ -116,9 +119,11 @@ func (rc *ReviewController) UpsertProductReview(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "rating must be between 1 and 5")
 	}
 	req.ReviewText = strings.TrimSpace(req.ReviewText)
-	if req.MediaURLs == nil {
-		req.MediaURLs = []string{}
+	photos, photoErr := reviewPhotos(userID, req.MediaURLs)
+	if photoErr != nil {
+		return photoErr
 	}
+	req.MediaURLs = photos
 
 	var productActive bool
 	if err := rc.db.QueryRow(ctx, `

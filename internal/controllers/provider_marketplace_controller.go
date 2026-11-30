@@ -1575,7 +1575,8 @@ func (m *ProviderMarketplaceController) ListListingReviews(c *fiber.Ctx) error {
 	if err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid cursor")
 	}
-	rows, err := m.db.Query(c.Context(), `SELECT review.id::text,review.rating,review.review_text,review.created_at,COALESCE(NULLIF(u.full_name,''),'Atlantic Express customer')
+	rows, err := m.db.Query(c.Context(), `SELECT review.id::text,review.rating,review.review_text,review.created_at,COALESCE(NULLIF(u.full_name,''),'ATL Xpres customer'),
+		COALESCE((to_jsonb(review)->>'media_urls')::jsonb,'[]'::jsonb),(SELECT count(*) FROM review_helpful_votes v WHERE v.review_kind='service' AND v.review_id=review.id)
 		FROM provider_listing_reviews review JOIN users u ON u.id=review.user_id
 		JOIN provider_listings listing ON listing.id=review.listing_id
 		WHERE review.listing_id=$1::uuid AND listing.status='approved' AND ($3::timestamptz IS NULL OR (review.created_at,review.id)<($3,$4::uuid))
@@ -1592,7 +1593,9 @@ func (m *ProviderMarketplaceController) ListListingReviews(c *fiber.Ctx) error {
 		var id, reviewText, name string
 		var rating int
 		var created time.Time
-		if err := rows.Scan(&id, &rating, &reviewText, &created, &name); err != nil {
+		var photos []string
+		var helpful int
+		if err := rows.Scan(&id, &rating, &reviewText, &created, &name, &photos, &helpful); err != nil {
 			return fiber.ErrInternalServerError
 		}
 		if len(items) == limit {
@@ -1600,7 +1603,10 @@ func (m *ProviderMarketplaceController) ListListingReviews(c *fiber.Ctx) error {
 			break
 		}
 		lastCreated, lastID = created, id
-		items = append(items, fiber.Map{"id": id, "rating": rating, "review_text": reviewText, "created_at": created, "reviewer_name": name})
+		if photos == nil {
+			photos = []string{}
+		}
+		items = append(items, fiber.Map{"id": id, "rating": rating, "review_text": reviewText, "created_at": created, "reviewer_name": name, "media_urls": photos, "helpful_count": helpful})
 	}
 	if err := rows.Err(); err != nil {
 		return fiber.ErrInternalServerError
@@ -1614,9 +1620,14 @@ func (m *ProviderMarketplaceController) UpsertListingReview(c *fiber.Ctx) error 
 		RequestID  string `json:"request_id"`
 		Rating     int    `json:"rating"`
 		ReviewText string `json:"review_text"`
+		MediaURLs  []string `json:"media_urls"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid review")
+	}
+	photos, photoErr := reviewPhotos(userID, req.MediaURLs)
+	if photoErr != nil {
+		return photoErr
 	}
 	req.RequestID = strings.TrimSpace(req.RequestID)
 	if req.Rating < 1 || req.Rating > 5 {
@@ -1646,13 +1657,13 @@ func (m *ProviderMarketplaceController) UpsertListingReview(c *fiber.Ctx) error 
 		if err != nil {
 			return fiber.ErrInternalServerError
 		}
-		tag, err := tx.Exec(c.Context(), `INSERT INTO provider_listing_reviews(request_id,listing_id,user_id,rating,review_text) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5) ON CONFLICT(request_id) DO NOTHING`, req.RequestID, listingID, userID, req.Rating, req.ReviewText)
+		tag, err := tx.Exec(c.Context(), `INSERT INTO provider_listing_reviews(request_id,listing_id,user_id,rating,review_text,media_urls) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6) ON CONFLICT(request_id) DO NOTHING`, req.RequestID, listingID, userID, req.Rating, req.ReviewText, photos)
 		if err != nil {
 			return fiber.ErrInternalServerError
 		}
 		created = tag.RowsAffected() > 0
 		if !created {
-			tag, err = tx.Exec(c.Context(), `UPDATE provider_listing_reviews SET rating=$4,review_text=$5,updated_at=now() WHERE request_id=$1::uuid AND listing_id=$2::uuid AND user_id=$3::uuid`, req.RequestID, listingID, userID, req.Rating, req.ReviewText)
+			tag, err = tx.Exec(c.Context(), `UPDATE provider_listing_reviews SET rating=$4,review_text=$5,media_urls=$6,updated_at=now() WHERE request_id=$1::uuid AND listing_id=$2::uuid AND user_id=$3::uuid`, req.RequestID, listingID, userID, req.Rating, req.ReviewText, photos)
 			if err != nil || tag.RowsAffected() == 0 {
 				return fiber.ErrForbidden
 			}
@@ -1667,8 +1678,8 @@ func (m *ProviderMarketplaceController) UpsertListingReview(c *fiber.Ctx) error 
 		if !allowed {
 			return fiber.NewError(fiber.StatusForbidden, "You can rate this provider after they reply to you in chat")
 		}
-		if err = tx.QueryRow(c.Context(), `INSERT INTO provider_listing_reviews(listing_id,user_id,rating,review_text) VALUES($1::uuid,$2::uuid,$3,$4)
- ON CONFLICT(listing_id,user_id) WHERE request_id IS NULL DO UPDATE SET rating=EXCLUDED.rating,review_text=EXCLUDED.review_text,updated_at=now() RETURNING xmax=0`, listingID, userID, req.Rating, req.ReviewText).Scan(&created); err != nil {
+		if err = tx.QueryRow(c.Context(), `INSERT INTO provider_listing_reviews(listing_id,user_id,rating,review_text,media_urls) VALUES($1::uuid,$2::uuid,$3,$4,$5)
+ ON CONFLICT(listing_id,user_id) WHERE request_id IS NULL DO UPDATE SET rating=EXCLUDED.rating,review_text=EXCLUDED.review_text,media_urls=EXCLUDED.media_urls,updated_at=now() RETURNING xmax=0`, listingID, userID, req.Rating, req.ReviewText, photos).Scan(&created); err != nil {
 			return fiber.ErrInternalServerError
 		}
 		reference = "provider-review-chat-" + listingID

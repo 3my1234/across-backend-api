@@ -51,7 +51,8 @@ func (m *ProviderMarketplaceController) MyListingReview(c *fiber.Ctx) error {
 	}
 	var rating int
 	var text string
-	err := m.db.QueryRow(c.Context(), `SELECT rating,review_text FROM provider_listing_reviews WHERE listing_id=$1::uuid AND user_id=$2::uuid ORDER BY (request_id IS NULL) DESC,updated_at DESC LIMIT 1`, listing, user).Scan(&rating, &text)
+	var photos []string
+	err := m.db.QueryRow(c.Context(), `SELECT rating,review_text,COALESCE((to_jsonb(r)->>'media_urls')::jsonb,'[]'::jsonb) FROM provider_listing_reviews r WHERE listing_id=$1::uuid AND user_id=$2::uuid ORDER BY (request_id IS NULL) DESC,updated_at DESC LIMIT 1`, listing, user).Scan(&rating, &text, &photos)
 	if err != nil && err != pgx.ErrNoRows {
 		return fiber.ErrServiceUnavailable
 	}
@@ -61,7 +62,10 @@ func (m *ProviderMarketplaceController) MyListingReview(c *fiber.Ctx) error {
 	}
 	var review any
 	if err == nil {
-		review = fiber.Map{"rating": rating, "review_text": text}
+		if photos == nil {
+			photos = []string{}
+		}
+		review = fiber.Map{"rating": rating, "review_text": text, "media_urls": photos}
 	}
 	return c.JSON(fiber.Map{"can_review": can, "review": review})
 }

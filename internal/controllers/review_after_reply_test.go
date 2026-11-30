@@ -33,7 +33,8 @@ func TestReviewsAfterProviderReply(t *testing.T) {
  CREATE TABLE provider_conversation_messages(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),conversation_id uuid,sender_type text);
  CREATE TABLE xp_transactions(user_id uuid,amount int,reason text,reference_id text UNIQUE);
  CREATE TABLE notifications(user_id uuid,type text,title text,body text,data jsonb,event_key text UNIQUE,order_id uuid,batch_id uuid);
- CREATE TABLE provider_listing_reviews(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),request_id uuid NOT NULL UNIQUE,listing_id uuid,user_id uuid,rating smallint,review_text text DEFAULT '',created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now())`)
+ CREATE TABLE provider_listing_reviews(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),request_id uuid NOT NULL UNIQUE,listing_id uuid,user_id uuid,rating smallint,review_text text DEFAULT '',media_urls text[] NOT NULL DEFAULT '{}',created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now());
+ CREATE TABLE review_helpful_votes(review_kind text,review_id uuid,user_id uuid,created_at timestamptz DEFAULT now(),PRIMARY KEY(review_kind,review_id,user_id))`)
 	raw, err := os.ReadFile("../../migrations/131_reviews_after_reply.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -109,6 +110,47 @@ func TestReviewsAfterProviderReply(t *testing.T) {
 	if err = db.QueryRow(ctx, `SELECT count(*) FROM xp_transactions WHERE user_id=$1`, buyer).Scan(&rewards); err != nil || rewards != 2 {
 		t.Fatal("one reward for the service and one for the product", rewards, err)
 	}
+
+	// Photos: only the reviewer's own review uploads, at most 4.
+	own := "https://cdn.example.test/user-uploads/buyer/" + buyer + "/reviews/image-1.jpg"
+	communityCall(t, app, "PUT", "/l/"+service+"/review", buyer, `{"rating":5,"media_urls":["https://evil.example/x.jpg"]}`, 422)
+	communityCall(t, app, "PUT", "/l/"+service+"/review", buyer, `{"rating":5,"media_urls":["https://cdn.example.test/user-uploads/buyer/`+quiet+`/reviews/a.jpg"]}`, 422)
+	communityCall(t, app, "PUT", "/p/"+product+"/reviews", buyer, `{"rating":5,"media_urls":["https://evil.example/x.jpg"]}`, 422)
+	communityCall(t, app, "PUT", "/l/"+service+"/review", buyer, `{"rating":5,"media_urls":["`+own+`","`+own+`2","`+own+`3","`+own+`4","`+own+`5"]}`, 422)
+	communityCall(t, app, "PUT", "/l/"+service+"/review", buyer, `{"rating":5,"review_text":"See the stitching","media_urls":["`+own+`"]}`, 200)
+	mine = communityCall(t, app, "GET", "/l/"+service+"/review/mine", buyer, "", 200)["review"].(map[string]any)
+	if photos := mine["media_urls"].([]any); len(photos) != 1 || photos[0] != own {
+		t.Fatal("service review keeps its photo", mine)
+	}
+
+	// Helpful: once per person, never on your own review, and it can be taken back.
+	app.Get("/l/:listing_id/reviews", m.ListListingReviews)
+	helpful := NewReviewHelpfulController(db)
+	app.Get("/helpful/mine", helpful.Mine)
+	app.Post("/r/:kind/:review_id/helpful", helpful.Mark)
+	app.Delete("/r/:kind/:review_id/helpful", helpful.Unmark)
+	must(`ALTER TABLE provider_listings ADD COLUMN IF NOT EXISTS status text DEFAULT 'approved'`)
+	listed := communityCall(t, app, "GET", "/l/"+service+"/reviews", buyer, "", 200)["items"].([]any)
+	review := listed[0].(map[string]any)
+	reviewID := review["id"].(string)
+	if len(review["media_urls"].([]any)) != 1 || review["helpful_count"].(float64) != 0 {
+		t.Fatal("public list shows photos and the helpful count", review)
+	}
+	communityCall(t, app, "POST", "/r/service/"+reviewID+"/helpful", buyer, "", 403)
+	if got := communityCall(t, app, "POST", "/r/service/"+reviewID+"/helpful", quiet, "", 200); got["helpful_count"].(float64) != 1 {
+		t.Fatal(got)
+	}
+	if got := communityCall(t, app, "POST", "/r/service/"+reviewID+"/helpful", quiet, "", 200); got["helpful_count"].(float64) != 1 {
+		t.Fatal("one vote per person", got)
+	}
+	if got := communityCall(t, app, "GET", "/helpful/mine?kind=service&ids="+reviewID, quiet, "", 200)["items"].([]any); len(got) != 1 {
+		t.Fatal("the app can show which reviews I marked", got)
+	}
+	if got := communityCall(t, app, "DELETE", "/r/service/"+reviewID+"/helpful", quiet, "", 200); got["helpful_count"].(float64) != 0 {
+		t.Fatal("taking it back", got)
+	}
+	communityCall(t, app, "POST", "/r/service/"+uuid.NewString()+"/helpful", quiet, "", 404)
+	communityCall(t, app, "POST", "/r/other/"+reviewID+"/helpful", quiet, "", 400)
 
 	// The old way still works: a completed booking.
 	request := uuid.NewString()
