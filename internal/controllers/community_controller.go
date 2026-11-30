@@ -464,6 +464,9 @@ func (s *CommunityController) lockMember(ctx context.Context, tx pgx.Tx, room, a
 	}
 	if role == "provider" {
 		if kind == "town_hall" {
+			if err = reviewAccountHallBlock(ctx, tx, provider); err != nil {
+				return "", "", "", err
+			}
 			if err = independentHallProvider(ctx, tx, room, provider); err != nil {
 				return "", "", "", err
 			}

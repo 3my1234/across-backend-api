@@ -241,7 +241,22 @@ func (s *CommunityController) HallDetail(c *fiber.Ctx) error {
 	detail["application_state"] = state
 	return c.JSON(detail)
 }
+// Reviewer test businesses (Google Play review) never reach real customers in Town Hall.
+func reviewAccountHallBlock(ctx context.Context, tx pgx.Tx, provider string) error {
+	var review bool
+	if err := tx.QueryRow(ctx, `SELECT COALESCE((to_jsonb(p)->>'is_review_account')::boolean,false) FROM provider_organizations p WHERE p.id=$1::uuid`, provider).Scan(&review); err != nil && err != pgx.ErrNoRows {
+		return err
+	}
+	if review {
+		return fiber.NewError(403, "This is a test account for app review. Town Hall offers to real customers are turned off.")
+	}
+	return nil
+}
+
 func paidHallProvider(ctx context.Context, tx pgx.Tx, provider string) error {
+	if err := reviewAccountHallBlock(ctx, tx, provider); err != nil {
+		return err
+	}
 	var paid bool
 	err := tx.QueryRow(ctx, `SELECT verified AND paid_active AND badge_tier IN('bronze','silver','diamond','gold') AND EXISTS(SELECT 1 FROM provider_subscriptions sub WHERE sub.provider_id=$1::uuid AND sub.status='active' AND sub.current_period_end>clock_timestamp() AND (sub.starts_at IS NULL OR sub.starts_at<=clock_timestamp()) AND (to_jsonb(sub)->>'billing_provider'='free_month' OR EXISTS(SELECT 1 FROM provider_subscription_payments pay WHERE pay.subscription_id=sub.id AND pay.amount>0 AND pay.currency_code='NGN'))) FROM provider_public_identity WHERE provider_id=$1::uuid`, provider).Scan(&paid)
 	if err != nil {
