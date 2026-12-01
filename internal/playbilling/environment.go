@@ -1,6 +1,7 @@
 package playbilling
 
 import (
+	"encoding/base64"
 	"errors"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
@@ -24,18 +25,9 @@ func FromEnvironment(db *pgxpool.Pool) (*Store, error) {
 	if os.Getenv("PLAY_BILLING_LICENSE_TESTING") == "true" {
 		allowTest = true
 	}
-	file, err := os.Open(os.Getenv("PLAY_BILLING_SERVICE_ACCOUNT_FILE"))
+	raw, err := credentialBytes()
 	if err != nil {
-		return nil, errors.New("Play server credential is unavailable")
-	}
-	defer file.Close()
-	stat, err := file.Stat()
-	if err != nil || !stat.Mode().IsRegular() || stat.Size() > 65536 {
-		return nil, errors.New("Play server credential is invalid")
-	}
-	raw, err := io.ReadAll(io.LimitReader(file, 65537))
-	if err != nil || len(raw) > 65536 {
-		return nil, errors.New("Play server credential is invalid")
+		return nil, err
 	}
 	source, err := ServiceAccountSource(raw)
 	if err != nil {
@@ -54,4 +46,31 @@ func FromEnvironment(db *pgxpool.Pool) (*Store, error) {
 		return nil, err
 	}
 	return &Store{DB: db, Client: client, Vault: vault, AllowTest: allowTest, Push: push}, nil
+}
+
+// credentialBytes reads the Publisher key from PLAY_BILLING_SERVICE_ACCOUNT_JSON_B64
+// (base64 of the JSON key; copied to every API replica with the other settings)
+// or, failing that, from the file named by PLAY_BILLING_SERVICE_ACCOUNT_FILE.
+func credentialBytes() ([]byte, error) {
+	if encoded := os.Getenv("PLAY_BILLING_SERVICE_ACCOUNT_JSON_B64"); encoded != "" {
+		raw, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil || len(raw) == 0 || len(raw) > 65536 {
+			return nil, errors.New("Play server credential is invalid")
+		}
+		return raw, nil
+	}
+	file, err := os.Open(os.Getenv("PLAY_BILLING_SERVICE_ACCOUNT_FILE"))
+	if err != nil {
+		return nil, errors.New("Play server credential is unavailable")
+	}
+	defer file.Close()
+	stat, err := file.Stat()
+	if err != nil || !stat.Mode().IsRegular() || stat.Size() > 65536 {
+		return nil, errors.New("Play server credential is invalid")
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, 65537))
+	if err != nil || len(raw) > 65536 {
+		return nil, errors.New("Play server credential is invalid")
+	}
+	return raw, nil
 }
