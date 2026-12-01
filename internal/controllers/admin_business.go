@@ -16,7 +16,7 @@ const adminPaidAccessSQL = `WITH paid_access AS (
  SELECT DISTINCT ON (s.provider_id) s.id,s.provider_id,s.plan_id,s.current_period_end
  FROM provider_subscriptions s JOIN provider_organizations p ON p.id=s.provider_id AND p.is_active
  WHERE s.status='active' AND s.current_period_end>now() AND (s.starts_at IS NULL OR s.starts_at<=now())
- AND EXISTS(SELECT 1 FROM provider_subscription_payments pay WHERE pay.subscription_id=s.id AND pay.currency_code='NGN' AND pay.amount>0)
+ AND EXISTS(SELECT 1 FROM provider_subscription_payments pay WHERE pay.subscription_id=s.id AND pay.currency_code='NGN' AND pay.amount>0 AND NOT COALESCE((to_jsonb(pay)->>'test_purchase')::boolean,false))
  ORDER BY s.provider_id,s.current_period_end DESC,s.created_at DESC,s.id DESC
 ) `
 

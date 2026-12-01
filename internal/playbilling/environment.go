@@ -17,6 +17,13 @@ func FromEnvironment(db *pgxpool.Pool) (*Store, error) {
 	if allowTest && os.Getenv("APP_ENV") != "test" && os.Getenv("APP_ENV") != "staging" && os.Getenv("APP_ENV") != "development" {
 		return nil, errors.New("Play license testing requires an isolated environment")
 	}
+	// Licence testers are Google accounts the owner adds in Play Console. With this
+	// switch their free test purchases unlock the plan in production so the owner
+	// can check the real purchase flow; they are stored as test purchases and never
+	// count as income, receipts or referral rewards. Remove it after launch checks.
+	if os.Getenv("PLAY_BILLING_LICENSE_TESTING") == "true" {
+		allowTest = true
+	}
 	file, err := os.Open(os.Getenv("PLAY_BILLING_SERVICE_ACCOUNT_FILE"))
 	if err != nil {
 		return nil, errors.New("Play server credential is unavailable")

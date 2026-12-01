@@ -13,6 +13,9 @@ func TestAdminAnalyticsOverview(t *testing.T) {
 	db := settlementTestDB(t)
 	_, err := db.Exec(context.Background(), `ALTER TABLE payments ADD COLUMN amount numeric, ADD COLUMN refund_status text DEFAULT 'none', ADD COLUMN chargeback_status text DEFAULT 'none';
  CREATE TABLE complaints(created_at timestamptz,status text,refund_amount numeric);
+ CREATE TABLE provider_subscription_payments(paid_at timestamptz DEFAULT now(),amount numeric,currency_code text DEFAULT 'NGN',billing_provider text,test_purchase boolean DEFAULT false);
+ INSERT INTO provider_subscription_payments(paid_at,amount,billing_provider,test_purchase) VALUES
+ (now()-interval '1 minute',2500,'google_play',false),(now()-interval '1 minute',5000,'google_play',true),(now()-interval '1 minute',700,'flutterwave',false);
  INSERT INTO payments(purpose,payment_status,currency_code,paid_at,amount) VALUES
  ('provider_subscription','succeeded','NGN',now()-interval '1 minute',500),
  ('provider_subscription','succeeded','NGN',now()-interval '1 minute',1000),
@@ -51,11 +54,11 @@ func TestAdminAnalyticsOverview(t *testing.T) {
 		if err != nil || res.StatusCode != 200 {
 			t.Fatalf("status=%d error=%v", res.StatusCode, err)
 		}
-		if data.Receipts != 2 || data.Complaints != 2 || data.Unresolved != 1 || data.Flagged != 1 || len(data.Daily) != 30 {
+		if data.Receipts != 3 || data.Complaints != 2 || data.Unresolved != 1 || data.Flagged != 1 || len(data.Daily) != 30 {
 			t.Fatalf("wrong aggregation: %+v", data)
 		}
 		if role == "super_admin" {
-			if data.Gross == nil || *data.Gross != 1500 || data.Refund == nil || *data.Refund != 200 {
+			if data.Gross == nil || *data.Gross != 4000 || data.Refund == nil || *data.Refund != 200 {
 				t.Fatalf("incorrect gross/refund: %+v", data)
 			}
 		} else {

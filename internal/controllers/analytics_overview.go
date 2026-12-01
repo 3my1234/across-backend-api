@@ -13,12 +13,17 @@ import (
 const analyticsOverviewSQL = `WITH days AS (
  SELECT generate_series((now() AT TIME ZONE 'Africa/Lagos')::date-29,
  (now() AT TIME ZONE 'Africa/Lagos')::date,'1 day')::date AS day
+), receipts AS (
+ SELECT paid_at,amount,(refund_status IN ('pending','partial','refunded') OR chargeback_status IN ('open','lost','accepted')) AS flagged
+ FROM payments WHERE purpose='provider_subscription' AND payment_status='succeeded' AND currency_code='NGN'
+ UNION ALL
+ -- Google Play subscription payments (gross, before Google's fee). Licence-test purchases are not income.
+ SELECT paid_at,amount,false FROM provider_subscription_payments
+ WHERE billing_provider='google_play' AND NOT test_purchase AND currency_code='NGN'
 ), paid AS (
  SELECT (paid_at AT TIME ZONE 'Africa/Lagos')::date AS day,
- count(*) AS receipts, sum(amount) AS gross,
- count(*) FILTER (WHERE refund_status IN ('pending','partial','refunded') OR chargeback_status IN ('open','lost','accepted')) AS flagged
- FROM payments WHERE purpose='provider_subscription' AND payment_status='succeeded'
- AND currency_code='NGN' AND paid_at >= (((now() AT TIME ZONE 'Africa/Lagos')::date-29)::timestamp AT TIME ZONE 'Africa/Lagos')
+ count(*) AS receipts, sum(amount) AS gross, count(*) FILTER (WHERE flagged) AS flagged
+ FROM receipts WHERE paid_at >= (((now() AT TIME ZONE 'Africa/Lagos')::date-29)::timestamp AT TIME ZONE 'Africa/Lagos')
  AND paid_at <= now() GROUP BY 1
 ), daily AS (
  SELECT d.day,coalesce(p.receipts,0) AS receipts,coalesce(p.gross,0) AS gross,coalesce(p.flagged,0) AS flagged
