@@ -178,6 +178,7 @@ func Register(app *fiber.App, db, readDB *pgxpool.Pool, cache *redis.Client, cfg
 	v1.Get("/marketplace/flights", middleware.DistributedRateLimit(cache, "flight-search", 60, time.Minute), marketplaceController.SearchFlights)
 	v1.Get("/marketplace/listings/:listing_id/flights", marketplaceController.ListFlights)
 	v1.Get("/marketplace/subscription-plans", marketplaceController.ListPlans)
+	v1.Get("/marketplace/providers/:provider_id/profile", middleware.DistributedRateLimit(cache, "provider-profile", 60, time.Minute), marketplaceController.ProviderProfile)
 	v1.Get("/public/images/view/*", uploads.PublicImageView)
 	v1.Get("/public/videos/view/*", marketplaceController.PublicProviderVideo)
 	// Keep a terminating 404 rather than allowing the path to fall through to
@@ -446,6 +447,7 @@ func Register(app *fiber.App, db, readDB *pgxpool.Pool, cache *redis.Client, cfg
 	authed.Get("/marketplace/listings/:listing_id/review/mine", marketplaceController.MyListingReview)
 	helpful := controllers.NewReviewHelpfulController(db)
 	helpfulLimit := middleware.DistributedRateLimit(cache, "review-helpful", 60, time.Minute)
+	authed.Get("/users/:user_id/profile", middleware.DistributedRateLimit(cache, "user-profile", 60, time.Minute), marketplaceController.UserProfile)
 	authed.Get("/reviews/helpful/mine", helpful.Mine)
 	authed.Post("/reviews/:kind/:review_id/helpful", helpfulLimit, helpful.Mark)
 	authed.Delete("/reviews/:kind/:review_id/helpful", helpfulLimit, helpful.Unmark)

@@ -85,7 +85,7 @@ func providerIdentityJSON(c *fiber.Ctx, db *pgxpool.Pool, payload fiber.Map, ass
 			}
 		}
 		if tier != "" {
-			label += " Ã‚Â· " + strings.ToUpper(tier[:1]) + tier[1:] + " subscription"
+			label += " · " + strings.ToUpper(tier[:1]) + tier[1:] + " subscription"
 		}
 		identity := fiber.Map{"id": id, "name": name, "avatar_url": avatar, "banner_url": banner, "verified": verified, "paid_active": paid, "tier": tier, "label": label, "listing_limit": limit, "combined_limit": true}
 		for _, target := range targets[id] {
