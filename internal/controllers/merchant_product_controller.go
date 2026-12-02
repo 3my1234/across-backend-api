@@ -39,6 +39,66 @@ type merchantProductPayload struct {
 	DeliveryAreas        []productDeliveryArea `json:"delivery_areas"`
 	ReturnPolicy         string                `json:"return_policy"`
 	AtlanticLastMile     bool                  `json:"atlantic_last_mile"`
+	// Optional buyer-facing details. nil (older apps) keeps what is saved.
+	Details *productDetails `json:"details"`
+}
+
+// productDetails gives buyers the full picture: condition, brand and the
+// colours or sizes the seller can supply. Stored in factory_details.details.
+type productDetails struct {
+	Condition string   `json:"condition"`
+	Brand     string   `json:"brand"`
+	Colors    []string `json:"colors"`
+	Sizes     []string `json:"sizes"`
+}
+
+func normalizeProductDetails(d *productDetails) error {
+	if d == nil {
+		return nil
+	}
+	d.Condition = strings.ToLower(strings.TrimSpace(d.Condition))
+	switch d.Condition {
+	case "", "new", "used", "refurbished":
+	default:
+		return fmt.Errorf("condition must be new, used or refurbished")
+	}
+	d.Brand = strings.TrimSpace(d.Brand)
+	if len([]rune(d.Brand)) > 80 {
+		return fmt.Errorf("brand can be at most 80 characters")
+	}
+	clean := func(values []string, label string) ([]string, error) {
+		out, seen := []string{}, map[string]bool{}
+		for _, value := range values {
+			value = strings.TrimSpace(value)
+			key := strings.ToLower(value)
+			if value == "" || seen[key] {
+				continue
+			}
+			if len([]rune(value)) > 40 {
+				return nil, fmt.Errorf("each %s can be at most 40 characters", label)
+			}
+			seen[key] = true
+			out = append(out, value)
+		}
+		if len(out) > 20 {
+			return nil, fmt.Errorf("add at most 20 %ss", label)
+		}
+		return out, nil
+	}
+	var err error
+	if d.Colors, err = clean(d.Colors, "colour"); err != nil {
+		return err
+	}
+	d.Sizes, err = clean(d.Sizes, "size")
+	return err
+}
+
+func productDetailsJSON(d *productDetails) any {
+	if d == nil {
+		return nil
+	}
+	raw, _ := json.Marshal(d)
+	return string(raw)
 }
 
 func normalizeMerchantProduct(req *merchantProductPayload) {
@@ -113,6 +173,9 @@ func validateMerchantProduct(req merchantProductPayload) error {
 	}
 	if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Description) == "" {
 		return fmt.Errorf("title and description are required")
+	}
+	if err := normalizeProductDetails(req.Details); err != nil {
+		return err
 	}
 	if req.Price <= 0 || req.InventoryCount < 0 {
 		return fmt.Errorf("price must be positive and inventory cannot be negative")
@@ -218,7 +281,11 @@ func (m *ProviderMarketplaceController) CreateMerchantProduct(c *fiber.Ctx) erro
 		sku = "MER-" + strings.ToUpper(strings.ReplaceAll(uuid.NewString()[:12], "-", ""))
 	}
 	id := uuid.New()
-	factory, _ := json.Marshal(map[string]any{"video_urls": req.VideoURLs, "merchant_managed": true, "inventory_country_code": req.InventoryCountryCode, "inventory_city": req.InventoryCity})
+	factoryFields := map[string]any{"video_urls": req.VideoURLs, "merchant_managed": true, "inventory_country_code": req.InventoryCountryCode, "inventory_city": req.InventoryCity}
+	if req.Details != nil {
+		factoryFields["details"] = req.Details
+	}
+	factory, _ := json.Marshal(factoryFields)
 	tx, err := m.db.Begin(c.Context())
 	if err != nil {
 		return fiber.ErrInternalServerError
@@ -283,7 +350,7 @@ func (m *ProviderMarketplaceController) UpdateMerchantProduct(c *fiber.Ctx) erro
 	if err = validateEnabledDeliveryMarkets(c.Context(), tx, req.DeliveryAreas); err != nil {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, err.Error())
 	}
-	tag, err := tx.Exec(c.Context(), `UPDATE products SET factory_details=jsonb_set(COALESCE(factory_details,'{}'::jsonb),'{video_urls}',$27::jsonb),title=$3,description=$4,category_path=$5,image_urls=$6,local_selling_price=$7,compare_at_price=$8,inventory_count=$9,is_flash_sale=$10,flash_sale_price=CASE WHEN $10 THEN $11::numeric ELSE NULL END,fulfillment_mode=$12,inventory_country_code=$13,inventory_city=$14,inventory_location=$15,stock_state=$16,handling_time_hours=$17,delivery_min_days=$18,delivery_max_days=$19,delivery_methods=$20,return_policy=$21,atlantic_last_mile=$22,inventory_latitude=$23,inventory_longitude=$24,local_currency_code=$25,payment_mode=COALESCE(NULLIF($26,''),payment_mode),moderation_status=CASE WHEN moderation_status IN ('pending','approved') THEN 'pending' ELSE moderation_status END,moderation_notes='',is_active=false,catalog_version=catalog_version+1,updated_at=now() WHERE id=$1::uuid AND provider_id=$2::uuid AND moderation_status<>'archived'`, c.Params("product_id"), providerID, strings.TrimSpace(req.Title), strings.TrimSpace(req.Description), req.CategoryPath, req.ImageURLs, req.Price, req.CompareAtPrice, req.InventoryCount, req.IsFlashSale, req.FlashSalePrice, req.FulfillmentMode, req.InventoryCountryCode, req.InventoryCity, req.InventoryLocation, req.StockState, req.HandlingTimeHours, req.DeliveryMinDays, req.DeliveryMaxDays, req.DeliveryMethods, req.ReturnPolicy, req.AtlanticLastMile, req.InventoryLatitude, req.InventoryLongitude, req.CurrencyCode, req.PaymentMode, mustJSONVideos(req.VideoURLs))
+	tag, err := tx.Exec(c.Context(), `UPDATE products SET factory_details=CASE WHEN $28::jsonb IS NULL THEN jsonb_set(COALESCE(factory_details,'{}'::jsonb),'{video_urls}',$27::jsonb) ELSE jsonb_set(jsonb_set(COALESCE(factory_details,'{}'::jsonb),'{video_urls}',$27::jsonb),'{details}',$28::jsonb) END,title=$3,description=$4,category_path=$5,image_urls=$6,local_selling_price=$7,compare_at_price=$8,inventory_count=$9,is_flash_sale=$10,flash_sale_price=CASE WHEN $10 THEN $11::numeric ELSE NULL END,fulfillment_mode=$12,inventory_country_code=$13,inventory_city=$14,inventory_location=$15,stock_state=$16,handling_time_hours=$17,delivery_min_days=$18,delivery_max_days=$19,delivery_methods=$20,return_policy=$21,atlantic_last_mile=$22,inventory_latitude=$23,inventory_longitude=$24,local_currency_code=$25,payment_mode=COALESCE(NULLIF($26,''),payment_mode),moderation_status=CASE WHEN moderation_status IN ('pending','approved') THEN 'pending' ELSE moderation_status END,moderation_notes='',is_active=false,catalog_version=catalog_version+1,updated_at=now() WHERE id=$1::uuid AND provider_id=$2::uuid AND moderation_status<>'archived'`, c.Params("product_id"), providerID, strings.TrimSpace(req.Title), strings.TrimSpace(req.Description), req.CategoryPath, req.ImageURLs, req.Price, req.CompareAtPrice, req.InventoryCount, req.IsFlashSale, req.FlashSalePrice, req.FulfillmentMode, req.InventoryCountryCode, req.InventoryCity, req.InventoryLocation, req.StockState, req.HandlingTimeHours, req.DeliveryMinDays, req.DeliveryMaxDays, req.DeliveryMethods, req.ReturnPolicy, req.AtlanticLastMile, req.InventoryLatitude, req.InventoryLongitude, req.CurrencyCode, req.PaymentMode, mustJSONVideos(req.VideoURLs), productDetailsJSON(req.Details))
 	if err != nil {
 		if policyErr := providerCapacityError(err); policyErr != nil {
 			return policyErr
@@ -376,7 +443,7 @@ func (m *ProviderMarketplaceController) listMerchantProducts(c *fiber.Ctx, admin
 		return fiber.ErrBadRequest
 	}
 	status := strings.ToLower(strings.TrimSpace(c.Query("status")))
-	rows, err := m.db.Query(c.Context(), `SELECT p.id::text,p.provider_id::text,o.business_name,p.sku,p.title,p.description,p.category_path,p.image_urls,p.local_currency_code,p.local_selling_price,p.compare_at_price,p.inventory_count,p.is_flash_sale,p.flash_sale_price,p.moderation_status,p.moderation_notes,p.is_active,p.fulfillment_mode,p.inventory_country_code,p.inventory_city,p.inventory_location,p.stock_state,p.handling_time_hours,p.delivery_min_days,p.delivery_max_days,p.delivery_methods,p.return_policy,p.atlantic_last_mile,p.inventory_latitude::float8,p.inventory_longitude::float8,p.created_at,p.payment_mode,COALESCE((SELECT jsonb_agg(jsonb_build_object('country_code',a.country_code,'state',a.state_key,'city',a.city_key,'delivered_price',a.delivered_price,'delivery_fee',a.delivery_fee,'currency_code',a.currency_code,'uses_primary_price',COALESCE((to_jsonb(a)->>'uses_primary_price')::boolean,false)) ORDER BY a.country_code,a.state_key,a.city_key) FROM product_delivery_areas a WHERE a.product_id=p.id),'[]'::jsonb),COALESCE(to_jsonb(p)#>'{factory_details,video_urls}','[]'::jsonb) FROM products p JOIN provider_organizations o ON o.id=p.provider_id WHERE ($1 OR p.provider_id=NULLIF($2,'')::uuid) AND ($3='' OR p.moderation_status=$3) AND ($4='' OR p.sku ILIKE '%'||$4||'%' OR p.title ILIKE '%'||$4||'%') AND ($8::text='' OR p.id=NULLIF($8,'')::uuid) AND ($5::timestamptz IS NULL OR (p.created_at,p.id)<($5,$6::uuid)) ORDER BY p.created_at DESC,p.id DESC LIMIT $7`, admin, providerID, status, page.Search, page.CursorTime, cursorID, page.Limit+1, productID)
+	rows, err := m.db.Query(c.Context(), `SELECT p.id::text,p.provider_id::text,o.business_name,p.sku,p.title,p.description,p.category_path,p.image_urls,p.local_currency_code,p.local_selling_price,p.compare_at_price,p.inventory_count,p.is_flash_sale,p.flash_sale_price,p.moderation_status,p.moderation_notes,p.is_active,p.fulfillment_mode,p.inventory_country_code,p.inventory_city,p.inventory_location,p.stock_state,p.handling_time_hours,p.delivery_min_days,p.delivery_max_days,p.delivery_methods,p.return_policy,p.atlantic_last_mile,p.inventory_latitude::float8,p.inventory_longitude::float8,p.created_at,p.payment_mode,COALESCE((SELECT jsonb_agg(jsonb_build_object('country_code',a.country_code,'state',a.state_key,'city',a.city_key,'delivered_price',a.delivered_price,'delivery_fee',a.delivery_fee,'currency_code',a.currency_code,'uses_primary_price',COALESCE((to_jsonb(a)->>'uses_primary_price')::boolean,false)) ORDER BY a.country_code,a.state_key,a.city_key) FROM product_delivery_areas a WHERE a.product_id=p.id),'[]'::jsonb),COALESCE(to_jsonb(p)#>'{factory_details,video_urls}','[]'::jsonb),COALESCE(to_jsonb(p)#>'{factory_details,details}','{}'::jsonb) FROM products p JOIN provider_organizations o ON o.id=p.provider_id WHERE ($1 OR p.provider_id=NULLIF($2,'')::uuid) AND ($3='' OR p.moderation_status=$3) AND ($4='' OR p.sku ILIKE '%'||$4||'%' OR p.title ILIKE '%'||$4||'%') AND ($8::text='' OR p.id=NULLIF($8,'')::uuid) AND ($5::timestamptz IS NULL OR (p.created_at,p.id)<($5,$6::uuid)) ORDER BY p.created_at DESC,p.id DESC LIMIT $7`, admin, providerID, status, page.Search, page.CursorTime, cursorID, page.Limit+1, productID)
 	if err != nil {
 		if policyErr := providerCapacityError(err); policyErr != nil {
 			return policyErr
@@ -394,8 +461,8 @@ func (m *ProviderMarketplaceController) listMerchantProducts(c *fiber.Ctx, admin
 		var latitude, longitude *float64
 		var isFlash, active, atlanticLastMile bool
 		var created time.Time
-		var areasRaw, videosRaw []byte
-		if rows.Scan(&id, &pid, &business, &sku, &title, &desc, &cats, &images, &currency, &price, &compare, &stock, &isFlash, &flash, &moderation, &notes, &active, &mode, &country, &city, &location, &stockState, &handlingHours, &minDays, &maxDays, &deliveryMethods, &returnPolicy, &atlanticLastMile, &latitude, &longitude, &created, &paymentMode, &areasRaw, &videosRaw) != nil {
+		var areasRaw, videosRaw, detailsRaw []byte
+		if rows.Scan(&id, &pid, &business, &sku, &title, &desc, &cats, &images, &currency, &price, &compare, &stock, &isFlash, &flash, &moderation, &notes, &active, &mode, &country, &city, &location, &stockState, &handlingHours, &minDays, &maxDays, &deliveryMethods, &returnPolicy, &atlanticLastMile, &latitude, &longitude, &created, &paymentMode, &areasRaw, &videosRaw, &detailsRaw) != nil {
 			return fiber.ErrInternalServerError
 		}
 		var videos []string
@@ -404,7 +471,7 @@ func (m *ProviderMarketplaceController) listMerchantProducts(c *fiber.Ctx, admin
 		if err := json.Unmarshal(areasRaw, &areas); err != nil {
 			return fiber.ErrInternalServerError
 		}
-		items = append(items, fiber.Map{"id": id, "provider_id": pid, "provider_name": business, "sku": sku, "title": title, "description": desc, "category_path": cats, "image_urls": images, "video_urls": videos, "currency_code": currency, "local_selling_price": price, "compare_at_price": compare, "inventory_count": stock, "is_flash_sale": isFlash, "flash_sale_price": flash, "moderation_status": moderation, "moderation_notes": notes, "is_active": active, "fulfillment_mode": mode, "inventory_country_code": country, "inventory_city": city, "inventory_location": location, "inventory_latitude": latitude, "inventory_longitude": longitude, "stock_state": stockState, "handling_time_hours": handlingHours, "delivery_min_days": minDays, "delivery_max_days": maxDays, "delivery_methods": deliveryMethods, "delivery_areas": areas, "payment_mode": paymentMode, "return_policy": returnPolicy, "atlantic_last_mile": atlanticLastMile, "created_at": created})
+		items = append(items, fiber.Map{"id": id, "provider_id": pid, "provider_name": business, "sku": sku, "title": title, "description": desc, "category_path": cats, "image_urls": images, "video_urls": videos, "details": json.RawMessage(detailsRaw), "currency_code": currency, "local_selling_price": price, "compare_at_price": compare, "inventory_count": stock, "is_flash_sale": isFlash, "flash_sale_price": flash, "moderation_status": moderation, "moderation_notes": notes, "is_active": active, "fulfillment_mode": mode, "inventory_country_code": country, "inventory_city": city, "inventory_location": location, "inventory_latitude": latitude, "inventory_longitude": longitude, "stock_state": stockState, "handling_time_hours": handlingHours, "delivery_min_days": minDays, "delivery_max_days": maxDays, "delivery_methods": deliveryMethods, "delivery_areas": areas, "payment_mode": paymentMode, "return_policy": returnPolicy, "atlantic_last_mile": atlanticLastMile, "created_at": created})
 	}
 	next := ""
 	if len(items) > page.Limit {

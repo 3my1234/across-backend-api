@@ -827,6 +827,25 @@ func validateListing(req listingPayload) error {
 			return fmt.Errorf("price notes must be text of at most 500 characters")
 		}
 	}
+	// What the customer gets and when the provider works, shown on the service page.
+	if raw, present := req.Attributes["includes"]; present {
+		list, valid := raw.([]any)
+		if !valid || len(list) > 20 {
+			return fmt.Errorf("list at most 20 things that are included")
+		}
+		for _, item := range list {
+			text, ok := item.(string)
+			if !ok || len([]rune(text)) > 120 {
+				return fmt.Errorf("each included item must be text of at most 120 characters")
+			}
+		}
+	}
+	if raw, present := req.Attributes["working_hours"]; present {
+		text, valid := raw.(string)
+		if !valid || len([]rune(text)) > 200 {
+			return fmt.Errorf("working days and hours must be text of at most 200 characters")
+		}
+	}
 	if directBookingType(req.ListingType) && (req.Latitude == nil || req.Longitude == nil) {
 		return fmt.Errorf("capture the service location before saving this listing")
 	}
