@@ -69,6 +69,16 @@ func TestServiceDiscoveryRepeatedFiltersAndCursorAvoidGenericPlan(t *testing.T) 
 			t.Fatalf("workload search %s changed: %+v", tc.search, result)
 		}
 	}
+	// Each word may appear anywhere, in any order; plural endings still match.
+	for _, tc := range []struct{ search, provider string }{{"hotel+plumbing", b}, {"synthetic+plumbings", a}} {
+		result := get("?search=" + tc.search)
+		if len(result.Items) != 1 || result.Items[0].Provider != tc.provider {
+			t.Fatalf("word search %s: %+v", tc.search, result)
+		}
+	}
+	if result := get("?search=plumbing+trousers"); len(result.Items) != 0 {
+		t.Fatal("every word must match")
+	}
 	if result := get("?search=trousers"); len(result.Items) != 0 {
 		t.Fatal("nonmatching workload search returned listings")
 	}
