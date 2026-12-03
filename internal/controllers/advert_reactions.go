@@ -1,0 +1,213 @@
+package controllers
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// AdvertReactionController keeps hearts and saves on adverts: once per person per
+// listing, counted on each advert, and a list of the person's saved adverts.
+type AdvertReactionController struct{ db *pgxpool.Pool }
+
+func NewAdvertReactionController(db *pgxpool.Pool) *AdvertReactionController {
+	return &AdvertReactionController{db: db}
+}
+
+const maxSavedAdverts = 100
+
+func reactionParams(c *fiber.Ctx) (kind, id, reaction string, err error) {
+	kind, id, reaction = c.Params("kind"), c.Params("id"), c.Params("reaction")
+	if (kind != "product" && kind != "service") || uuid.Validate(id) != nil || (reaction != "love" && reaction != "save") {
+		return "", "", "", fiber.ErrBadRequest
+	}
+	return kind, id, reaction, nil
+}
+
+// listingExists only accepts listings people can still see.
+func (a *AdvertReactionController) listingExists(ctx context.Context, kind, id string) (bool, error) {
+	query := `SELECT EXISTS(SELECT 1 FROM products WHERE id=$1::uuid AND is_active AND published_at IS NOT NULL AND moderation_status='approved')`
+	if kind == "service" {
+		query = `SELECT EXISTS(SELECT 1 FROM provider_listings WHERE id=$1::uuid AND published_at IS NOT NULL AND status='approved')`
+	}
+	var ok bool
+	err := a.db.QueryRow(ctx, query, id).Scan(&ok)
+	return ok, err
+}
+
+func (a *AdvertReactionController) Add(c *fiber.Ctx) error    { return a.set(c, true) }
+func (a *AdvertReactionController) Remove(c *fiber.Ctx) error { return a.set(c, false) }
+
+func (a *AdvertReactionController) set(c *fiber.Ctx, on bool) error {
+	userID, _ := c.Locals("user_id").(string)
+	kind, id, reaction, err := reactionParams(c)
+	if err != nil {
+		return err
+	}
+	if on {
+		exists, err := a.listingExists(c.Context(), kind, id)
+		if err != nil {
+			return fiber.ErrInternalServerError
+		}
+		if !exists {
+			return fiber.NewError(fiber.StatusNotFound, "This advert is no longer available")
+		}
+		if reaction == "save" {
+			var saved int
+			if err := a.db.QueryRow(c.Context(), `SELECT count(*) FROM advert_reactions WHERE user_id=$1::uuid AND reaction='save'`, userID).Scan(&saved); err != nil {
+				return fiber.ErrInternalServerError
+			}
+			if saved >= maxSavedAdverts {
+				return fiber.NewError(fiber.StatusUnprocessableEntity, "You can keep up to 100 saved adverts. Remove some first.")
+			}
+		}
+		_, err = a.db.Exec(c.Context(), `INSERT INTO advert_reactions(kind,listing_id,user_id,reaction) VALUES($1,$2::uuid,$3::uuid,$4) ON CONFLICT DO NOTHING`, kind, id, userID, reaction)
+	} else {
+		_, err = a.db.Exec(c.Context(), `DELETE FROM advert_reactions WHERE kind=$1 AND listing_id=$2::uuid AND user_id=$3::uuid AND reaction=$4`, kind, id, userID, reaction)
+	}
+	if err != nil {
+		return fiber.ErrInternalServerError
+	}
+	var n int64
+	if err := a.db.QueryRow(c.Context(), `SELECT count(*) FROM advert_reactions WHERE kind=$1 AND listing_id=$2::uuid AND reaction=$3`, kind, id, reaction).Scan(&n); err != nil {
+		return fiber.ErrInternalServerError
+	}
+	return c.JSON(fiber.Map{"on": on, "count": n})
+}
+
+// Mine says which of the given adverts (kind:id, up to 50) the person hearted or saved.
+func (a *AdvertReactionController) Mine(c *fiber.Ctx) error {
+	userID, _ := c.Locals("user_id").(string)
+	var kinds, ids []string
+	for _, key := range strings.Split(c.Query("items"), ",") {
+		kind, id, ok := strings.Cut(strings.TrimSpace(key), ":")
+		if ok && (kind == "product" || kind == "service") && uuid.Validate(id) == nil {
+			kinds, ids = append(kinds, kind), append(ids, id)
+		}
+		if len(ids) == 50 {
+			break
+		}
+	}
+	loved, saved := []string{}, []string{}
+	if len(ids) > 0 {
+		rows, err := a.db.Query(c.Context(), `SELECT r.kind||':'||r.listing_id::text,r.reaction FROM advert_reactions r
+ JOIN unnest($2::text[],$3::uuid[]) w(kind,id) ON w.kind=r.kind AND w.id=r.listing_id WHERE r.user_id=$1::uuid`, userID, kinds, ids)
+		if err != nil {
+			return fiber.ErrInternalServerError
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key, reaction string
+			if rows.Scan(&key, &reaction) != nil {
+				return fiber.ErrInternalServerError
+			}
+			if reaction == "love" {
+				loved = append(loved, key)
+			} else {
+				saved = append(saved, key)
+			}
+		}
+		if rows.Err() != nil {
+			return fiber.ErrInternalServerError
+		}
+	}
+	return c.JSON(fiber.Map{"loved": loved, "saved": saved})
+}
+
+type savedAdvert struct {
+	Kind         string   `json:"kind"`
+	ID           string   `json:"id"`
+	ProviderID   string   `json:"provider_id"`
+	ProviderName string   `json:"provider_name"`
+	Title        string   `json:"title"`
+	City         string   `json:"city"`
+	Images       []string `json:"image_urls"`
+	Price        *float64 `json:"price"`
+	Currency     string   `json:"currency"`
+	Available    bool     `json:"available"`
+	SavedAt      string   `json:"saved_at"`
+}
+
+// Saved lists the person's saved adverts, newest first. Listings that were taken
+// down stay in the list, marked unavailable, so the person can remove them.
+func (a *AdvertReactionController) Saved(c *fiber.Ctx) error {
+	userID, _ := c.Locals("user_id").(string)
+	rows, err := a.db.Query(c.Context(), `SELECT r.kind,r.listing_id::text,COALESCE(x.provider_id::text,''),COALESCE(o.business_name,''),COALESCE(x.title,''),COALESCE(x.city,''),COALESCE(x.images,'{}'),x.price,COALESCE(x.currency,''),COALESCE(x.available,false),r.created_at
+ FROM advert_reactions r
+ LEFT JOIN LATERAL (
+  SELECT p.provider_id,p.title,p.inventory_city city,p.image_urls images,p.local_selling_price::float8 price,p.local_currency_code currency,
+   (p.is_active AND p.published_at IS NOT NULL AND p.moderation_status='approved') available
+  FROM products p WHERE r.kind='product' AND p.id=r.listing_id
+  UNION ALL
+  SELECT l.provider_id,l.title,l.city,l.media_urls,l.price::float8,l.currency_code,(l.published_at IS NOT NULL AND l.status='approved')
+  FROM provider_listings l WHERE r.kind='service' AND l.id=r.listing_id) x ON true
+ LEFT JOIN provider_organizations o ON o.id=x.provider_id
+ WHERE r.user_id=$1::uuid AND r.reaction='save' ORDER BY r.created_at DESC LIMIT $2`, userID, maxSavedAdverts)
+	if err != nil {
+		return fiber.ErrInternalServerError
+	}
+	defer rows.Close()
+	items := []savedAdvert{}
+	for rows.Next() {
+		var item savedAdvert
+		var at time.Time
+		if err := rows.Scan(&item.Kind, &item.ID, &item.ProviderID, &item.ProviderName, &item.Title, &item.City, &item.Images, &item.Price, &item.Currency, &item.Available, &at); err != nil {
+			return fiber.ErrInternalServerError
+		}
+		if item.Title == "" {
+			item.Available = false
+		}
+		item.SavedAt = at.UTC().Format(time.RFC3339)
+		items = append(items, item)
+	}
+	if rows.Err() != nil {
+		return fiber.ErrInternalServerError
+	}
+	return c.JSON(fiber.Map{"items": items})
+}
+
+// addAdvertReactionCounts fills heart and save counts. Like the other numbers they are
+// decoration: without migration 140 the adverts simply show no counts.
+func (d *DiscoveryController) addAdvertReactionCounts(ctx context.Context, items []discoveryItem) {
+	if len(items) == 0 {
+		return
+	}
+	kinds, ids := make([]string, 0, len(items)), make([]string, 0, len(items))
+	for _, item := range items {
+		kinds, ids = append(kinds, item.Kind), append(ids, item.ID)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	rows, err := d.db.Query(ctx, `SELECT r.kind||':'||r.listing_id::text,count(*) FILTER (WHERE r.reaction='love'),count(*) FILTER (WHERE r.reaction='save')
+ FROM advert_reactions r JOIN unnest($1::text[],$2::uuid[]) w(kind,id) ON w.kind=r.kind AND w.id=r.listing_id GROUP BY 1`, kinds, ids)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	counts := map[string][2]int64{}
+	for rows.Next() {
+		var key string
+		var loves, saves int64
+		if rows.Scan(&key, &loves, &saves) != nil {
+			return
+		}
+		counts[key] = [2]int64{loves, saves}
+	}
+	if rows.Err() != nil {
+		return
+	}
+	for i := range items {
+		n, ok := counts[items[i].Kind+":"+items[i].ID]
+		if !ok {
+			continue
+		}
+		if items[i].Stats == nil {
+			items[i].Stats = &advertStats{}
+		}
+		items[i].Stats.Loves, items[i].Stats.Saves = n[0], n[1]
+	}
+}

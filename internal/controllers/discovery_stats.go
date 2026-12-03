@@ -11,6 +11,8 @@ type advertStats struct {
 	Asked   int64   `json:"asked"`
 	Reviews int64   `json:"reviews"`
 	Rating  float64 `json:"rating"`
+	Loves   int64   `json:"loves"`
+	Saves   int64   `json:"saves"`
 }
 
 // addAdvertStats fills the numbers for one page of adverts in a single query. They are

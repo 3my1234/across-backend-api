@@ -355,6 +355,7 @@ func (d *DiscoveryController) Feed(c *fiber.Ctx) error {
 		// rotation as the compact rails. The cursor still advances by UUID.
 		rankSponsoredPage(candidates, session)
 		d.addAdvertStats(ctx, candidates)
+		d.addAdvertReactionCounts(ctx, candidates)
 		cards := []fiber.Map{}
 		for _, item := range candidates {
 			item.Placement = "promoted"
@@ -399,6 +400,7 @@ func (d *DiscoveryController) Feed(c *fiber.Ctx) error {
 		if placement == "promoted" {
 			// The full-screen viewer opens with these cards, so they carry the numbers too.
 			d.addAdvertStats(ctx, ranked)
+			d.addAdvertReactionCounts(ctx, ranked)
 		}
 		cards := []fiber.Map{}
 		for _, item := range ranked {
