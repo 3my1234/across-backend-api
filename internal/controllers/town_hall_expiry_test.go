@@ -11,6 +11,9 @@ func TestTownHallHardLifetimeCleanupAndReportEvidence(t *testing.T) {
 	defer db.Close()
 	ctx := context.Background()
 	app := communityApp(db)
+	// This test posts many requests from one person; the open-request limit is tested elsewhere.
+	hallOpenRequestLimit = 100
+	defer func() { hallOpenRequestLimit = 3 }()
 	buyer, peer := uuid.NewString(), uuid.NewString()
 	if _, err := db.Exec(ctx, `INSERT INTO users(id,full_name) VALUES($1,'Buyer'),($2,'Peer')`, buyer, peer); err != nil {
 		t.Fatal(err)

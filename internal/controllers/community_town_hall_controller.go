@@ -29,6 +29,7 @@ func (s *CommunityController) HallCreate(c *fiber.Ctx) error {
 		Quantity        float64 `json:"quantity"`
 		Unit            string  `json:"unit"`
 		Price           float64 `json:"target_unit_price"`
+		VideoKey        string  `json:"video_key"`
 	}
 	if c.BodyParser(&in) != nil {
 		return fiber.ErrBadRequest
@@ -69,6 +70,13 @@ func (s *CommunityController) HallCreate(c *fiber.Ctx) error {
 	if len([]rune(in.Title)) < 3 || len([]rune(in.Title)) > 160 || len([]rune(in.Description)) < 1 || len([]rune(in.Description)) > 2000 || (!messageOnly && (in.Location == "" || len(in.Location) > 200 || in.Unit == "" || len(in.Unit) > 40 || len(in.Category) > 100 || in.Quantity <= 0 || in.Quantity > 1e9 || in.Price <= 0 || in.Price > 1e10)) {
 		return fiber.NewError(422, "Enter a title, description, location, quantity, unit and target price")
 	}
+	in.VideoKey = strings.TrimSpace(in.VideoKey)
+	if len(in.VideoKey) > 200 {
+		return fiber.ErrBadRequest
+	}
+	if hallTextHasPhone(in.Title + " " + in.Description + " " + in.Location + " " + in.PickupArea + " " + in.DestinationArea + " " + in.Category) {
+		return fiber.NewError(422, "Take out the phone number. Share it later in the private chat with the seller you choose.")
+	}
 	tx, err := s.db.Begin(c.Context())
 	if err != nil {
 		return communityError(err)
@@ -107,6 +115,25 @@ func (s *CommunityController) HallCreate(c *fiber.Ctx) error {
 	if err != nil {
 		return communityError(err)
 	}
+	// At most 3 open requests per person at a time; one ending frees a place.
+	full, err := hallOpenRequestsFull(c.Context(), tx, actor, id)
+	if err != nil {
+		return communityError(err)
+	}
+	if full {
+		return fiber.NewError(409, "You already have 3 open requests. End one, or wait for one to finish, then post again.")
+	}
+	if in.VideoKey != "" {
+		if _, err = s.refreshHallVideo(c.Context(), actor, in.VideoKey); err != nil && err != pgx.ErrNoRows {
+			return communityError(err)
+		}
+		if err = attachHallVideo(c.Context(), tx, actor, in.VideoKey, id); err != nil {
+			if _, ok := err.(*fiber.Error); ok {
+				return err
+			}
+			return communityError(err)
+		}
+	}
 	if err = tx.Commit(c.Context()); err != nil {
 		return communityError(err)
 	}
@@ -118,7 +145,7 @@ const hallPreviewSQL = `SELECT jsonb_build_object('id',r.id,'title',r.title,'sta
  'expires_at',h.engagement_deadline,
  'provider_engaged',h.first_provider_engaged_at IS NOT NULL,'is_owner',r.owner_user_id=$1::uuid,
  'buyer_name',buyer.full_name, 'buyer_avatar_url',buyer.avatar_url,
- 'request_kind',COALESCE(r.context->>'request_kind',''),'pickup_area',COALESCE(r.context->>'pickup_area',''),'destination_area',COALESCE(r.context->>'destination_area',''),'description',h.description,'message_only',h.message_only,'category',h.category,'location',h.location,'quantity',h.quantity,'unit',h.unit,'currency_code',h.currency_code,'target_unit_price',h.target_unit_price,
+ 'request_kind',COALESCE(r.context->>'request_kind',''),'pickup_area',COALESCE(r.context->>'pickup_area',''),'destination_area',COALESCE(r.context->>'destination_area',''),'description',h.description,'video_url',h.video_url,'video_thumbnail_url',h.video_thumbnail_url,'message_only',h.message_only,'category',h.category,'location',h.location,'quantity',h.quantity,'unit',h.unit,'currency_code',h.currency_code,'target_unit_price',h.target_unit_price,
  'seats',(SELECT count(*) FROM chat_participants p WHERE p.room_id=r.id AND p.role='provider' AND p.state='active'),
  'admitted',EXISTS(SELECT 1 FROM chat_participants p WHERE p.room_id=r.id AND p.user_id=$1::uuid AND p.state='active'),
  'offers',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',o.id,'provider_id',o.provider_id,'provider_name',i.name,'badge_tier',i.badge_tier,'provider_identity',jsonb_build_object('id',i.provider_id,'name',i.name,'avatar_url',i.avatar_url,'verified',i.verified,'paid_active',i.paid_active,'tier',i.badge_tier),'unit_price',o.unit_price,'terms',o.terms,'updated_at',o.updated_at) ORDER BY o.unit_price,o.id) FROM town_hall_offers o JOIN provider_public_identity i ON i.provider_id=o.provider_id WHERE o.room_id=r.id AND (r.owner_user_id=$1::uuid OR EXISTS(SELECT 1 FROM chat_participants p WHERE p.room_id=o.room_id AND p.provider_id=o.provider_id AND p.state='active'))),'[]'::jsonb))

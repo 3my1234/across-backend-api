@@ -310,6 +310,8 @@ func Register(app *fiber.App, db, readDB *pgxpool.Pool, cache *redis.Client, cfg
 	authed.Get("/chat/town-hall", communityController.HallList)
 	authed.Get("/chat/town-hall/activity", communityController.HallActivity)
 	authed.Post("/chat/town-hall", communityWrite, communityController.HallCreate)
+	authed.Post("/chat/town-hall/videos/stream-upload", communityWrite, communityController.HallVideoUpload)
+	authed.Get("/chat/town-hall/videos/status", communityController.HallVideoStatus)
 	authed.Get("/chat/town-hall/:room_id", communityController.HallDetail)
 	authed.Post("/chat/town-hall/:room_id/apply", communityWrite, communityController.HallApply)
 	authed.Post("/chat/town-hall/:room_id/providers/:provider_id", communityWrite, communityController.HallMembership)

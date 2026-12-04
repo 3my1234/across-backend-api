@@ -228,6 +228,11 @@ func runMediaLoop(ctx context.Context, db *pgxpool.Pool, cfg config.Config) {
 			} else if deleted > 0 {
 				log.Printf("stream video cleanup: released %d unused videos", deleted)
 			}
+			if deleted, err := controllers.RunTownHallVideoCleanup(ctx, db, cfg, nil); err != nil {
+				log.Printf("town hall video cleanup failed; retry next cycle")
+			} else if deleted > 0 {
+				log.Printf("town hall video cleanup: released %d videos", deleted)
+			}
 			heartbeat(ctx, "media")
 		}
 		if err := controllers.RunImageMediaJob(ctx, db, cfg, nil); err != nil {

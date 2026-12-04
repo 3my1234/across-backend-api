@@ -14,6 +14,9 @@ func TestTownHallSearchTopicsAreasAndCursor(t *testing.T) {
 	db := communityTestDB(t)
 	ctx := context.Background()
 	app := communityApp(db)
+	// This test posts many requests from one person; the open-request limit is tested elsewhere.
+	hallOpenRequestLimit = 100
+	defer func() { hallOpenRequestLimit = 3 }()
 	exec := func(q string, args ...any) {
 		t.Helper()
 		if _, e := db.Exec(ctx, q, args...); e != nil {
