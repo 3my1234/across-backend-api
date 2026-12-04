@@ -119,7 +119,7 @@ func (a *AdminController) updateAdminAccess(c *fiber.Ctx, role string, active *b
 	defer tx.Rollback(ctx)
 	var previousRole string
 	var previousActive bool
-	if err = tx.QueryRow(ctx, "SELECT role,is_active FROM admins WHERE id=$1::uuid FOR UPDATE", target).Scan(&previousRole, &previousActive); err != nil {
+	if err = tx.QueryRow(ctx, "SELECT role,is_active FROM admins WHERE id=$1::uuid AND deleted_at IS NULL FOR UPDATE", target).Scan(&previousRole, &previousActive); err != nil {
 		if err == pgx.ErrNoRows {
 			return fiber.ErrNotFound
 		}
@@ -153,10 +153,58 @@ func (a *AdminController) updateAdminAccess(c *fiber.Ctx, role string, active *b
 	return c.JSON(fiber.Map{"id": target, "role": role, "is_active": enabled})
 }
 
-// Retain identities/audit history; DELETE now disables access instead of erasing it.
+// DeleteAdmin removes an admin for good: the sign-in is erased (email freed for reuse,
+// password unusable, account off) and the row is hidden from the staff list. The row
+// itself stays so history keeps its names: documents they reviewed, listings they
+// moderated, payouts they handled and the access audit.
 func (a *AdminController) DeleteAdmin(c *fiber.Ctx) error {
-	disabled := false
-	return a.updateAdminAccess(c, "", &disabled)
+	target := c.Params("admin_id")
+	actor, _ := c.Locals("admin_id").(string)
+	if uuid.Validate(target) != nil {
+		return fiber.ErrBadRequest
+	}
+	if target == actor {
+		return fiber.NewError(409, "You cannot delete your own account")
+	}
+	tx, ctx, cancel, err := a.beginAdminAccess(c)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	defer tx.Rollback(ctx)
+	var role, email, name string
+	var active bool
+	if err = tx.QueryRow(ctx, "SELECT role,is_active,email::text,full_name FROM admins WHERE id=$1::uuid AND deleted_at IS NULL FOR UPDATE", target).Scan(&role, &active, &email, &name); err != nil {
+		if err == pgx.ErrNoRows {
+			return fiber.ErrNotFound
+		}
+		return fiber.ErrInternalServerError
+	}
+	if role == "super_admin" && active {
+		var count int
+		if err = tx.QueryRow(ctx, "SELECT count(*) FROM admins WHERE role='super_admin' AND is_active AND deleted_at IS NULL").Scan(&count); err != nil {
+			return fiber.ErrInternalServerError
+		}
+		if count <= 1 {
+			return fiber.NewError(409, "At least one active Super Admin must remain")
+		}
+	}
+	if _, err = tx.Exec(ctx, "UPDATE admins SET is_active=false,deleted_at=now(),email='removed-'||id::text||'@removed.invalid',password_hash='!',updated_at=now() WHERE id=$1::uuid", target); err != nil {
+		return fiber.ErrInternalServerError
+	}
+	if _, err = tx.Exec(ctx, "DELETE FROM admin_activity_reads WHERE admin_id=$1::uuid", target); err != nil {
+		return fiber.ErrInternalServerError
+	}
+	if _, err = tx.Exec(ctx, "DELETE FROM admin_activity_state WHERE admin_id=$1::uuid", target); err != nil {
+		return fiber.ErrInternalServerError
+	}
+	if err = auditAdminAccess(ctx, tx, actor, target, "deleted", fiber.Map{"role": role, "is_active": active, "email": email, "full_name": name}, fiber.Map{"deleted": true}); err != nil {
+		return fiber.ErrInternalServerError
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return fiber.ErrInternalServerError
+	}
+	return c.JSON(fiber.Map{"id": target, "deleted": true})
 }
 func (a *AdminController) ResetAdminPassword(c *fiber.Ctx) error {
 	var req struct {
@@ -179,7 +227,7 @@ func (a *AdminController) ResetAdminPassword(c *fiber.Ctx) error {
 	}
 	defer cancel()
 	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, "UPDATE admins SET password_hash=$2,updated_at=now() WHERE id=$1::uuid", target, string(hash))
+	tag, err := tx.Exec(ctx, "UPDATE admins SET password_hash=$2,updated_at=now() WHERE id=$1::uuid AND deleted_at IS NULL", target, string(hash))
 	if err != nil {
 		return fiber.ErrInternalServerError
 	}

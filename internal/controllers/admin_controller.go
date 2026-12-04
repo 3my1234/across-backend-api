@@ -123,7 +123,7 @@ func (a *AdminController) ListAdmins(c *fiber.Ctx) error {
 		SELECT id, email, full_name, role, is_active, created_at, updated_at
 			, COUNT(*) OVER() AS total_count
 		FROM admins
-		WHERE ($1 = '' OR email ILIKE '%' || $1 || '%' OR full_name ILIKE '%' || $1 || '%' OR role ILIKE '%' || $1 || '%')
+		WHERE deleted_at IS NULL AND ($1 = '' OR email ILIKE '%' || $1 || '%' OR full_name ILIKE '%' || $1 || '%' OR role ILIKE '%' || $1 || '%')
 		  AND ($2::timestamptz IS NULL OR (created_at, id) < ($2, $3::uuid))
 		ORDER BY created_at DESC, id DESC
 		LIMIT $4

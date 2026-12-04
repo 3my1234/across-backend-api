@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAdminAccessRolesRevocationAndAudit(t *testing.T) {
@@ -27,8 +28,14 @@ func TestAdminAccessRolesRevocationAndAudit(t *testing.T) {
 		t.Fatal(e)
 	}
 	exec(string(raw))
+	exec(`CREATE TABLE admin_activity_state(admin_id uuid PRIMARY KEY REFERENCES admins(id) ON DELETE CASCADE);CREATE TABLE admin_activity_reads(admin_id uuid REFERENCES admins(id) ON DELETE CASCADE,event_id uuid)`)
+	raw, e = os.ReadFile("../../migrations/142_admin_roles_and_removal.sql")
+	if e != nil {
+		t.Fatal(e)
+	}
+	exec(string(raw))
 	owner, peer := uuid.NewString(), uuid.NewString()
-	exec("INSERT INTO admins(id,email,role,is_active)VALUES($1,'owner@fixture.test','super_admin',true),($2,'peer@fixture.test','super_admin',true)", owner, peer)
+	exec("INSERT INTO admins(id,email,full_name,role,is_active)VALUES($1,'owner@fixture.test','Owner','super_admin',true),($2,'peer@fixture.test','Peer','super_admin',true)", owner, peer)
 	a := NewAdminController(db, config.Config{})
 	app := fiber.New()
 	app.Use(func(c *fiber.Ctx) error { c.Locals("admin_id", c.Get("Actor")); return c.Next() })
@@ -38,8 +45,9 @@ func TestAdminAccessRolesRevocationAndAudit(t *testing.T) {
 	app.Delete("/admins/:admin_id", a.DeleteAdmin)
 	app.Patch("/admins/:admin_id/password", a.ResetAdminPassword)
 	app.Get("/audit", a.AdminAccessEvents)
+	app.Get("/admins", a.ListAdmins)
 	ids := []string{}
-	for _, role := range []string{"support_admin", "moderation_admin", "finance_admin", "ads_admin", "catalog_admin"} {
+	for _, role := range []string{"support_admin", "moderation_admin", "finance_admin", "ads_admin", "catalog_admin", "verification_admin", "listings_admin", "safety_admin"} {
 		out := communityCall(t, app, "POST", "/admins", owner, fmt.Sprintf(`{"email":"%s@fixture.test","full_name":"Staff","password":"fixture-password-not-real","role":"%s"}`, role, role), 201)
 		ids = append(ids, out["id"].(string))
 		signedIn := communityCall(t, app, "POST", "/login", "", fmt.Sprintf(`{"email":"%s@fixture.test","password":"fixture-password-not-real"}`, role), 200)
@@ -60,12 +68,34 @@ func TestAdminAccessRolesRevocationAndAudit(t *testing.T) {
 	communityCall(t, app, "PATCH", "/admins/"+owner, owner, `{"is_active":false}`, 409)
 	communityCall(t, app, "PATCH", "/admins/"+owner, owner, `{"role":"support_admin"}`, 409)
 	communityCall(t, app, "PATCH", "/admins/"+ids[0]+"/password", owner, `{"password":"replacement-fixture-pass"}`, 204)
+	// Delete erases the sign-in and every permission, frees the email, and hides the
+	// admin from the staff list; the row stays so history keeps its names.
+	exec("INSERT INTO admin_activity_state(admin_id)VALUES($1::uuid)", ids[1])
+	communityCall(t, app, "DELETE", "/admins/"+ids[1], ids[0], "", 403)
+	communityCall(t, app, "DELETE", "/admins/"+owner, owner, "", 409)
 	communityCall(t, app, "DELETE", "/admins/"+ids[1], owner, "", 200)
 	var active bool
-	db.QueryRow(ctx, "SELECT is_active FROM admins WHERE id=$1::uuid", ids[1]).Scan(&active)
-	if active {
-		t.Fatal("deactivation did not revoke access")
+	var email, hash string
+	var deleted *time.Time
+	db.QueryRow(ctx, "SELECT is_active,email,password_hash,deleted_at FROM admins WHERE id=$1::uuid", ids[1]).Scan(&active, &email, &hash, &deleted)
+	if active || deleted == nil || email == "moderation_admin@fixture.test" || hash != "!" {
+		t.Fatal("delete did not erase the sign-in", active, email, deleted)
 	}
+	var leftovers int
+	db.QueryRow(ctx, "SELECT count(*) FROM admin_activity_state WHERE admin_id=$1::uuid", ids[1]).Scan(&leftovers)
+	if leftovers != 0 {
+		t.Fatal("personal admin state kept")
+	}
+	communityCall(t, app, "POST", "/login", "", `{"email":"moderation_admin@fixture.test","password":"fixture-password-not-real"}`, 401)
+	communityCall(t, app, "DELETE", "/admins/"+ids[1], owner, "", 404)
+	communityCall(t, app, "PATCH", "/admins/"+ids[1], owner, `{"is_active":true}`, 404)
+	communityCall(t, app, "PATCH", "/admins/"+ids[1]+"/password", owner, `{"password":"replacement-fixture-pass"}`, 404)
+	listed := communityCall(t, app, "GET", "/admins?limit=100", owner, "", 200)
+	if strings.Contains(fmt.Sprint(listed), ids[1]) {
+		t.Fatal("deleted admin still listed")
+	}
+	again := communityCall(t, app, "POST", "/admins", owner, `{"email":"moderation_admin@fixture.test","full_name":"Rehired","password":"fixture-password-not-real","role":"verification_admin"}`, 201)
+	ids = append(ids, again["id"].(string))
 	communityCall(t, app, "PATCH", "/admins/"+peer, owner, `{"role":"support_admin"}`, 200)
 	communityCall(t, app, "PATCH", "/admins/"+owner, peer, `{"is_active":false}`, 403)
 	report := communityCall(t, app, "GET", "/audit?limit=100", owner, "", 200)
@@ -73,7 +103,7 @@ func TestAdminAccessRolesRevocationAndAudit(t *testing.T) {
 	if strings.Contains(encoded, "fixture-password") || strings.Contains(encoded, "password_hash") || strings.Contains(encoded, "replacement-fixture") {
 		t.Fatal("secret leaked into audit")
 	}
-	if len(report["items"].([]any)) != 11 {
+	if len(report["items"].([]any)) != 15 {
 		t.Fatal("expected atomic audit for each access change", report)
 	}
 	var supers int

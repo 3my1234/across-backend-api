@@ -60,20 +60,25 @@ func TestAdminRoleRoutesAndImmediateRevocation(t *testing.T) {
 			}
 		}
 	}
-	roles := []string{"super_admin", "catalog_admin", "support_admin", "moderation_admin", "finance_admin", "ads_admin"}
+	roles := []string{"super_admin", "catalog_admin", "support_admin", "moderation_admin", "verification_admin", "listings_admin", "safety_admin", "finance_admin", "ads_admin"}
 	cases := []struct {
 		method, path string
 		allowed      string
 	}{
-		{"GET", "/session", "super_admin catalog_admin support_admin moderation_admin finance_admin ads_admin"},
+		{"GET", "/session", "super_admin catalog_admin support_admin moderation_admin verification_admin listings_admin safety_admin finance_admin ads_admin"},
 		{"GET", "/admins", "super_admin"}, {"POST", "/admins", "super_admin"}, {"PATCH", "/admins/11111111-1111-4111-8111-111111111111", "super_admin"},
 		{"GET", "/admin-access-events", "super_admin"}, {"GET", "/support/tickets", "super_admin catalog_admin support_admin"},
 		{"POST", "/support/tickets/11111111-1111-4111-8111-111111111111/reply", "super_admin catalog_admin support_admin"},
-		{"GET", "/providers", "super_admin catalog_admin moderation_admin"},
-		{"GET", "/jobs", "super_admin catalog_admin moderation_admin"},
-		{"GET", "/jobs/11111111-1111-4111-8111-111111111111", "super_admin catalog_admin moderation_admin"},
-		{"POST", "/jobs/11111111-1111-4111-8111-111111111111/moderation", "super_admin catalog_admin moderation_admin"},
-		{"PATCH", "/provider-listings/11111111-1111-4111-8111-111111111111/moderation", "super_admin catalog_admin moderation_admin"},
+		{"GET", "/providers", "super_admin catalog_admin moderation_admin verification_admin"},
+		{"PATCH", "/providers/11111111-1111-4111-8111-111111111111/verification", "super_admin catalog_admin moderation_admin verification_admin"},
+		{"PATCH", "/providers/11111111-1111-4111-8111-111111111111/verification-documents/11111111-1111-4111-8111-111111111111", "super_admin catalog_admin moderation_admin verification_admin"},
+		{"GET", "/jobs", "super_admin catalog_admin moderation_admin listings_admin"},
+		{"GET", "/jobs/11111111-1111-4111-8111-111111111111", "super_admin catalog_admin moderation_admin listings_admin"},
+		{"POST", "/jobs/11111111-1111-4111-8111-111111111111/moderation", "super_admin catalog_admin moderation_admin listings_admin"},
+		{"PATCH", "/provider-listings/11111111-1111-4111-8111-111111111111/moderation", "super_admin catalog_admin moderation_admin listings_admin"},
+		{"GET", "/merchant-products", "super_admin catalog_admin moderation_admin listings_admin"},
+		{"GET", "/community/reports", "super_admin catalog_admin moderation_admin safety_admin"}, {"GET", "/safety/holds", "super_admin catalog_admin moderation_admin safety_admin"}, {"GET", "/analytics/complaints", "super_admin catalog_admin moderation_admin safety_admin"},
+		{"DELETE", "/admins/11111111-1111-4111-8111-111111111111", "super_admin"},
 		{"GET", "/xp/withdrawals", "super_admin finance_admin"}, {"GET", "/transactions", "super_admin catalog_admin finance_admin"},
 		{"GET", "/discovery/summary", "super_admin catalog_admin ads_admin"}, {"GET", "/overview", "super_admin catalog_admin"},
 		{"GET", "/provider-subscription-plans", "super_admin"}, {"GET", "/ops/runtime", "super_admin"}, {"GET", "/ops/capacity", "super_admin"},

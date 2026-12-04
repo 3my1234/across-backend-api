@@ -13,6 +13,12 @@ func CanonicalAdminRole(role string) string {
 		return "support_admin"
 	case "moderation_admin":
 		return "moderation_admin"
+	case "verification_admin":
+		return "verification_admin"
+	case "listings_admin":
+		return "listings_admin"
+	case "safety_admin":
+		return "safety_admin"
 	case "finance_admin":
 		return "finance_admin"
 	case "ads_admin":
