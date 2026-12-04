@@ -458,8 +458,6 @@ func Register(app *fiber.App, db, readDB *pgxpool.Pool, cache *redis.Client, cfg
 	authed.Delete("/reviews/:kind/:review_id/helpful", helpfulLimit, helpful.Unmark)
 	reactions := controllers.NewAdvertReactionController(db)
 	reactionLimit := middleware.DistributedRateLimit(cache, "advert-reactions", 120, time.Minute)
-	// GIF search for chats (GIPHY, through ATL so the key stays on the server).
-	authed.Get("/chat/gifs", middleware.DistributedRateLimit(cache, "chat-gifs", 60, time.Minute), marketplaceController.ChatGifs)
 	authed.Get("/adverts/reactions/mine", reactionLimit, reactions.Mine)
 	authed.Get("/adverts/saved", reactionLimit, reactions.Saved)
 	authed.Post("/adverts/:kind/:id/:reaction", reactionLimit, reactions.Add)

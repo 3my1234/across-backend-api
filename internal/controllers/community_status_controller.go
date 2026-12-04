@@ -1,9 +1,6 @@
 package controllers
 
 import (
-	"encoding/json"
-	"strings"
-
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -59,14 +56,6 @@ func (s *CommunityController) Statuses(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"items": items, "next_cursor": next})
 }
 func (s *CommunityController) CreateStatus(c *fiber.Ctx) error {
-	if strings.TrimSpace(string(c.Body())) != "" && strings.Contains(string(c.Body()), `"gif_id"`) {
-		var probe struct {
-			Gif string `json:"gif_id"`
-		}
-		if json.Unmarshal(c.Body(), &probe) == nil && strings.TrimSpace(probe.Gif) != "" {
-			return fiber.NewError(422, "GIFs can be sent in chats")
-		}
-	}
 	input, err := s.market.parseConversationMessage(c)
 	if err != nil {
 		return err
