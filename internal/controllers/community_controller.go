@@ -633,7 +633,7 @@ func (s *CommunityController) Messages(c *fiber.Ctx) error {
 	if c.Get("If-None-Match") == etag && page.CursorTime == nil {
 		return c.SendStatus(304)
 	}
-	rows, err := s.db.Query(c.Context(), `SELECT m.id::text,m.sender_user_id::text,COALESCE(u.full_name,'Member'),COALESCE(to_jsonb(u)->>'avatar_url',''),COALESCE(m.sender_user_id=(SELECT owner_user_id FROM chat_rooms WHERE id=m.room_id),false),m.body,m.media_keys,m.created_at,to_jsonb(m)->'location',CASE WHEN parent.id IS NOT NULL THEN jsonb_build_object('id',parent.id,'sender_name',COALESCE(parent_user.full_name,'Member'),'body',left(parent.body,240),'has_media',cardinality(parent.media_keys)>0,'has_location',to_jsonb(parent)->'location' IS NOT NULL AND to_jsonb(parent)->'location'<>'null'::jsonb) END FROM chat_messages m LEFT JOIN chat_messages parent ON parent.id=m.reply_to_id AND parent.room_id=m.room_id LEFT JOIN users parent_user ON parent_user.id=parent.sender_user_id JOIN users u ON u.id=m.sender_user_id WHERE m.room_id=$1::uuid AND EXISTS(SELECT 1 FROM chat_participants WHERE room_id=m.room_id AND user_id=$2::uuid AND state='active') AND ($3::timestamptz IS NULL OR (m.created_at,m.id)<($3,$4::uuid)) ORDER BY m.created_at DESC,m.id DESC LIMIT $5`, id, actor, page.CursorTime, nullID(page.CursorID), page.Limit+1)
+	rows, err := s.db.Query(c.Context(), `SELECT m.id::text,m.sender_user_id::text,COALESCE(u.full_name,'Member'),COALESCE(to_jsonb(u)->>'avatar_url',''),COALESCE(m.sender_user_id=(SELECT owner_user_id FROM chat_rooms WHERE id=m.room_id),false),m.body,m.media_keys,m.created_at,to_jsonb(m)->'location',to_jsonb(m)->'gif',CASE WHEN parent.id IS NOT NULL THEN jsonb_build_object('id',parent.id,'sender_name',COALESCE(parent_user.full_name,'Member'),'body',left(parent.body,240),'has_media',cardinality(parent.media_keys)>0 OR to_jsonb(parent)->'gif' IS NOT NULL AND to_jsonb(parent)->'gif'<>'null'::jsonb,'has_location',to_jsonb(parent)->'location' IS NOT NULL AND to_jsonb(parent)->'location'<>'null'::jsonb) END FROM chat_messages m LEFT JOIN chat_messages parent ON parent.id=m.reply_to_id AND parent.room_id=m.room_id LEFT JOIN users parent_user ON parent_user.id=parent.sender_user_id JOIN users u ON u.id=m.sender_user_id WHERE m.room_id=$1::uuid AND EXISTS(SELECT 1 FROM chat_participants WHERE room_id=m.room_id AND user_id=$2::uuid AND state='active') AND ($3::timestamptz IS NULL OR (m.created_at,m.id)<($3,$4::uuid)) ORDER BY m.created_at DESC,m.id DESC LIMIT $5`, id, actor, page.CursorTime, nullID(page.CursorID), page.Limit+1)
 	if err != nil {
 		return communityError(err)
 	}
@@ -646,16 +646,16 @@ func (s *CommunityController) Messages(c *fiber.Ctx) error {
 		var mid, sender, name, avatar, body string
 		var host bool
 		var keys []string
-		var location, reply json.RawMessage
+		var location, gif, reply json.RawMessage
 		var at time.Time
-		if err = rows.Scan(&mid, &sender, &name, &avatar, &host, &body, &keys, &at, &location, &reply); err != nil {
+		if err = rows.Scan(&mid, &sender, &name, &avatar, &host, &body, &keys, &at, &location, &gif, &reply); err != nil {
 			return communityError(err)
 		}
 		if len(items) == page.Limit {
 			next = encodeAdminCursor(last, lastID)
 			break
 		}
-		items = append(items, fiber.Map{"id": mid, "sender_user_id": sender, "sender_name": name, "sender_avatar_url": avatar, "sender_is_host": host, "body": body, "media_urls": s.market.chatMediaURLs(keys), "location": location, "reply_to": reply, "created_at": at, "is_mine": sender == actor, "sender_type": "member"})
+		items = append(items, fiber.Map{"id": mid, "sender_user_id": sender, "sender_name": name, "sender_avatar_url": avatar, "sender_is_host": host, "body": body, "media_urls": s.market.chatMediaURLs(keys), "location": location, "gif": gif, "reply_to": reply, "created_at": at, "is_mine": sender == actor, "sender_type": "member"})
 		last, lastID = at, mid
 	}
 	if err = rows.Err(); err != nil {
@@ -703,7 +703,7 @@ func (s *CommunityController) Send(c *fiber.Ctx) error {
 	}
 	var reply json.RawMessage
 	if input.ReplyTo != "" {
-		err = tx.QueryRow(c.Context(), `SELECT jsonb_build_object('id',m.id,'sender_name',COALESCE(u.full_name,'Member'),'body',left(m.body,240),'has_media',cardinality(m.media_keys)>0,'has_location',to_jsonb(m)->'location' IS NOT NULL AND to_jsonb(m)->'location'<>'null'::jsonb) FROM chat_messages m JOIN chat_rooms r ON r.id=m.room_id JOIN users u ON u.id=m.sender_user_id WHERE m.id=$1::uuid AND m.room_id=$2::uuid AND r.kind='town_hall'`, input.ReplyTo, room).Scan(&reply)
+		err = tx.QueryRow(c.Context(), `SELECT jsonb_build_object('id',m.id,'sender_name',COALESCE(u.full_name,'Member'),'body',left(m.body,240),'has_media',cardinality(m.media_keys)>0 OR to_jsonb(m)->'gif' IS NOT NULL AND to_jsonb(m)->'gif'<>'null'::jsonb,'has_location',to_jsonb(m)->'location' IS NOT NULL AND to_jsonb(m)->'location'<>'null'::jsonb) FROM chat_messages m JOIN chat_rooms r ON r.id=m.room_id JOIN users u ON u.id=m.sender_user_id WHERE m.id=$1::uuid AND m.room_id=$2::uuid AND r.kind='town_hall'`, input.ReplyTo, room).Scan(&reply)
 		if err == pgx.ErrNoRows {
 			return fiber.NewError(422, "That message is unavailable in this Town Hall room. Choose another message.")
 		}
@@ -723,13 +723,20 @@ func (s *CommunityController) Send(c *fiber.Ctx) error {
 	if err = tx.Commit(c.Context()); err != nil {
 		return communityError(err)
 	}
-	return c.Status(201).JSON(fiber.Map{"id": mid, "body": input.Body, "created_at": at, "is_mine": true, "media_urls": s.market.chatMediaURLs(input.MediaKeys), "location": input.Location, "reply_to": reply})
+	return c.Status(201).JSON(fiber.Map{"id": mid, "body": input.Body, "created_at": at, "is_mine": true, "media_urls": s.market.chatMediaURLs(input.MediaKeys), "location": input.Location, "gif": input.Gif, "reply_to": reply})
 }
 func insertSharedMessage(ctx context.Context, tx pgx.Tx, room, actor string, input conversationMessageInput) (string, time.Time, bool, error) {
 	requested := uuid.NewString()
 	var id string
 	var at time.Time
-	err := tx.QueryRow(ctx, `INSERT INTO chat_messages(id,room_id,sender_user_id,body,media_keys,client_message_id,location,reply_to_id) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6::uuid,$7::jsonb,NULLIF($8,'')::uuid) ON CONFLICT(sender_user_id,client_message_id) DO UPDATE SET id=chat_messages.id WHERE chat_messages.room_id=EXCLUDED.room_id AND chat_messages.body=EXCLUDED.body AND chat_messages.media_keys=EXCLUDED.media_keys AND chat_messages.location IS NOT DISTINCT FROM EXCLUDED.location AND chat_messages.reply_to_id IS NOT DISTINCT FROM EXCLUDED.reply_to_id RETURNING id::text,created_at`, requested, room, actor, input.Body, input.MediaKeys, input.ClientID, chatLocationJSON(input.Location), input.ReplyTo).Scan(&id, &at)
+	// The gif column (migration 143) is written only for GIF messages.
+	gifColumn, gifValue, gifSame := "", "", ""
+	args := []any{requested, room, actor, input.Body, input.MediaKeys, input.ClientID, chatLocationJSON(input.Location), input.ReplyTo}
+	if input.Gif != nil {
+		gifColumn, gifValue, gifSame = ",gif", ",$9::jsonb", " AND chat_messages.gif IS NOT DISTINCT FROM EXCLUDED.gif"
+		args = append(args, chatGifJSON(input.Gif))
+	}
+	err := tx.QueryRow(ctx, `INSERT INTO chat_messages(id,room_id,sender_user_id,body,media_keys,client_message_id,location,reply_to_id`+gifColumn+`) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6::uuid,$7::jsonb,NULLIF($8,'')::uuid`+gifValue+`) ON CONFLICT(sender_user_id,client_message_id) DO UPDATE SET id=chat_messages.id WHERE chat_messages.room_id=EXCLUDED.room_id AND chat_messages.body=EXCLUDED.body AND chat_messages.media_keys=EXCLUDED.media_keys AND chat_messages.location IS NOT DISTINCT FROM EXCLUDED.location AND chat_messages.reply_to_id IS NOT DISTINCT FROM EXCLUDED.reply_to_id`+gifSame+` RETURNING id::text,created_at`, args...).Scan(&id, &at)
 	if err == pgx.ErrNoRows {
 		return "", at, false, fiber.NewError(409, "Message reference already used")
 	}

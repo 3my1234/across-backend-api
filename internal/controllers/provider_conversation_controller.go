@@ -130,7 +130,7 @@ func (m *ProviderMarketplaceController) startConversation(c *fiber.Ctx, product 
 	if fresh {
 		m.queueProviderActivityEmail(notifyCtx, providerID, "New buyer message", body, "provider-message:"+messageID.String())
 	}
-	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": threadID, "message_id": messageID, "body": body, "created_at": savedAt, "media_urls": m.chatMediaURLs(message.MediaKeys), "location": message.Location})
+	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": threadID, "message_id": messageID, "body": body, "created_at": savedAt, "media_urls": m.chatMediaURLs(message.MediaKeys), "location": message.Location, "gif": message.Gif})
 }
 
 func scanConversationRows(rows pgx.Rows) ([]fiber.Map, error) {
@@ -315,11 +315,11 @@ func (m *ProviderMarketplaceController) conversationMessages(c *fiber.Ctx, provi
 		var id, senderType, body string
 		var createdAt time.Time
 		var mediaKeys []string
-		var location, context json.RawMessage
-		if rows.Scan(&id, &senderType, &body, &createdAt, &mediaKeys, &location, &context) != nil {
+		var location, context, gif json.RawMessage
+		if rows.Scan(&id, &senderType, &body, &createdAt, &mediaKeys, &location, &context, &gif) != nil {
 			return fiber.ErrInternalServerError
 		}
-		items = append(items, fiber.Map{"id": id, "sender_type": senderType, "body": body, "created_at": createdAt, "media_urls": m.chatMediaURLs(mediaKeys), "location": location, "context": context})
+		items = append(items, fiber.Map{"id": id, "sender_type": senderType, "body": body, "created_at": createdAt, "media_urls": m.chatMediaURLs(mediaKeys), "location": location, "context": context, "gif": gif})
 	}
 	if rows.Err() != nil {
 		return fiber.ErrInternalServerError
@@ -457,7 +457,7 @@ ON CONFLICT(event_key) DO NOTHING`, messageID.String(), buyerID, body, payload);
 	} else if fresh && !provider {
 		m.queueProviderActivityEmail(notifyCtx, providerID, "New buyer message", body, "provider-message:"+messageID.String())
 	}
-	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": messageID, "sender_type": senderType, "body": body, "created_at": savedAt, "media_urls": m.chatMediaURLs(message.MediaKeys), "location": message.Location})
+	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": messageID, "sender_type": senderType, "body": body, "created_at": savedAt, "media_urls": m.chatMediaURLs(message.MediaKeys), "location": message.Location, "gif": message.Gif})
 }
 
 func (m *ProviderMarketplaceController) SendBuyerConversationMessage(c *fiber.Ctx) error {

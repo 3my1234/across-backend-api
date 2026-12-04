@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const originalBusinessHistorySQL = `SELECT msg.id::text,msg.sender_type,msg.body,msg.created_at,msg.media_keys,to_jsonb(msg)->'location',COALESCE(to_jsonb(msg)->'context','{}'::jsonb)
+const originalBusinessHistorySQL = `SELECT msg.id::text,msg.sender_type,msg.body,msg.created_at,msg.media_keys,to_jsonb(msg)->'location',COALESCE(to_jsonb(msg)->'context','{}'::jsonb),to_jsonb(msg)->'gif'
  FROM provider_conversation_messages msg WHERE msg.conversation_id IN (`
 
 func originalHistoryQuery() string {

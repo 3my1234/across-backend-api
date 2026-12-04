@@ -51,6 +51,7 @@ type Config struct {
 	StreamVideoEnabled            bool
 	CloudflareAccountID           string
 	CloudflareStreamToken         string
+	GiphyAPIKey                   string
 	AsyncMessageNotifications     bool
 	RunInlineWorkers              bool
 	RunMigrations                 bool
@@ -162,6 +163,7 @@ func Load() Config {
 		StreamVideoEnabled:            envBool("CLOUDFLARE_STREAM_ENABLED", false),
 		CloudflareAccountID:           env("CLOUDFLARE_ACCOUNT_ID", ""),
 		CloudflareStreamToken:         env("CLOUDFLARE_STREAM_API_TOKEN", ""),
+		GiphyAPIKey:                   env("GIPHY_API_KEY", ""),
 		AsyncMessageNotifications:     envBool("ASYNC_MESSAGE_NOTIFICATIONS", false),
 		RunInlineWorkers:              envBool("RUN_INLINE_WORKERS", true),
 		RunMigrations:                 envBool("RUN_MIGRATIONS", true),

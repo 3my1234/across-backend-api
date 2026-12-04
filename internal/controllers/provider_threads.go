@@ -15,7 +15,7 @@ func businessThreadMembers(root string) string {
 // Keep the exact membership helper and optional JSON fields for old schemas.
 // Arguments: conversation UUID, cursor timestamp, cursor UUID, page size + 1.
 func businessHistoryPageSQL() string {
-	return `SELECT msg.id::text,msg.sender_type,msg.body,msg.created_at,msg.media_keys,to_jsonb(msg)->'location',COALESCE(to_jsonb(msg)->'context','{}'::jsonb)
+	return `SELECT msg.id::text,msg.sender_type,msg.body,msg.created_at,msg.media_keys,to_jsonb(msg)->'location',COALESCE(to_jsonb(msg)->'context','{}'::jsonb),to_jsonb(msg)->'gif'
 	FROM (` + businessThreadMembers("$1::uuid") + `) member
 	CROSS JOIN LATERAL (
 	 SELECT msg.* FROM provider_conversation_messages msg
