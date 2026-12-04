@@ -495,6 +495,9 @@ func Register(app *fiber.App, db, readDB *pgxpool.Pool, cache *redis.Client, cfg
 	// Profit/Loss (Super Admin only)
 
 	// Profile
+	productTours := controllers.NewProductTourController(db)
+	authed.Get("/tours/seen", productTours.Seen)
+	authed.Post("/tours/:kind/seen", middleware.DistributedRateLimit(cache, "product-tours", 30, time.Minute), productTours.MarkSeen)
 	authed.Get("/profile", profileController.GetProfile)
 	authed.Put("/profile", profileController.UpdateProfile)
 	return realtimeSnapshot
