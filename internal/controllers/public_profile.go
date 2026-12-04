@@ -41,10 +41,10 @@ func (m *ProviderMarketplaceController) ProviderProfile(c *fiber.Ctx) error {
 	rows, err := m.db.Query(ctx, `WITH ident AS (SELECT listing_limit FROM provider_public_identity WHERE provider_id=$1::uuid),
 		live AS (SELECT $2::boolean OR EXISTS(SELECT 1 FROM provider_subscriptions s WHERE s.provider_id=$1::uuid AND s.status='active' AND s.current_period_end>now()) ok)
 		SELECT * FROM (
-		SELECT 'service' kind,l.id::text,l.title,COALESCE(l.media_urls[1],''),l.price::float8,l.currency_code,l.review_count,l.review_rating_sum,l.created_at FROM provider_listings l
+		SELECT 'service' kind,l.id::text,l.title,COALESCE(l.media_urls[1],''),l.price::float8,l.currency_code,l.review_count,l.review_rating_sum,l.created_at,COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(to_jsonb(l)#>'{attributes,video_urls}')='array' THEN to_jsonb(l)#>'{attributes,video_urls}' END),0)>0 has_video FROM provider_listings l
 		WHERE l.provider_id=$1::uuid AND l.status='approved' AND l.plan_slot<=COALESCE((SELECT listing_limit FROM ident),1) AND (SELECT ok FROM live)
 		UNION ALL
-		SELECT 'product',x.id::text,x.title,COALESCE(x.image_urls[1],''),x.local_selling_price::float8,x.local_currency_code,x.review_count,x.review_rating_sum,x.created_at FROM products x
+		SELECT 'product',x.id::text,x.title,COALESCE(x.image_urls[1],''),x.local_selling_price::float8,x.local_currency_code,x.review_count,x.review_rating_sum,x.created_at,COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(to_jsonb(x)#>'{factory_details,video_urls}')='array' THEN to_jsonb(x)#>'{factory_details,video_urls}' END),0)>0 FROM products x
 		WHERE x.provider_id=$1::uuid AND x.is_active AND x.moderation_status='approved' AND x.plan_slot<=COALESCE((SELECT listing_limit FROM ident),1) AND x.fulfillment_mode IN ('merchant_local','merchant_cross_border') AND (SELECT ok FROM live)
 		) posts ORDER BY created_at DESC,id DESC LIMIT 30`, id, !m.subscriptionsRequired())
 	if err != nil {
@@ -58,7 +58,8 @@ func (m *ProviderMarketplaceController) ProviderProfile(c *fiber.Ctx) error {
 		var price *float64
 		var count, sum int
 		var created time.Time
-		if err := rows.Scan(&kind, &postID, &title, &image, &price, &currency, &count, &sum, &created); err != nil {
+		var hasVideo bool
+		if err := rows.Scan(&kind, &postID, &title, &image, &price, &currency, &count, &sum, &created, &hasVideo); err != nil {
 			return fiber.ErrInternalServerError
 		}
 		if image != "" && m.s3 != nil {
@@ -66,12 +67,13 @@ func (m *ProviderMarketplaceController) ProviderProfile(c *fiber.Ctx) error {
 				image = urls[0]
 			}
 		}
-		posts = append(posts, fiber.Map{"kind": kind, "id": postID, "title": title, "image_url": image, "price": price, "currency": currency, "review_count": count, "average_rating": serviceAverageRating(count, sum)})
+		posts = append(posts, fiber.Map{"kind": kind, "id": postID, "title": title, "image_url": image, "price": price, "currency": currency, "review_count": count, "average_rating": serviceAverageRating(count, sum), "has_video": hasVideo})
 	}
 	if rows.Err() != nil {
 		return fiber.ErrInternalServerError
 	}
 	rows.Close()
+	addProfilePostViews(ctx, m, posts)
 	rating := 0.0
 	if reviewCount > 0 {
 		rating = math.Round(float64(reviewSum)/float64(reviewCount)*10) / 10
@@ -108,4 +110,38 @@ func (m *ProviderMarketplaceController) UserProfile(c *fiber.Ctx) error {
 	}
 	c.Set("Cache-Control", "private, max-age=60")
 	return c.JSON(fiber.Map{"user_id": id, "name": name, "avatar_url": avatar, "handle": handle, "member_since": since, "review_count": reviews})
+}
+
+// addProfilePostViews adds each post's real view count, as on TikTok profile grids.
+// It is decoration: if the numbers cannot be read the page still shows.
+func addProfilePostViews(ctx context.Context, m *ProviderMarketplaceController, posts []fiber.Map) {
+	if len(posts) == 0 {
+		return
+	}
+	kinds, ids := make([]string, 0, len(posts)), make([]string, 0, len(posts))
+	for _, post := range posts {
+		kinds, ids = append(kinds, post["kind"].(string)), append(ids, post["id"].(string))
+	}
+	ctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	defer cancel()
+	rows, err := m.db.Query(ctx, `SELECT w.kind||':'||w.id::text,COALESCE(sum(d.views),0)::bigint FROM unnest($1::text[],$2::uuid[]) w(kind,id) JOIN discovery_daily_metrics d ON d.kind=w.kind AND d.listing_id=w.id GROUP BY 1`, kinds, ids)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	views := map[string]int64{}
+	for rows.Next() {
+		var key string
+		var n int64
+		if rows.Scan(&key, &n) != nil {
+			return
+		}
+		views[key] = n
+	}
+	if rows.Err() != nil {
+		return
+	}
+	for _, post := range posts {
+		post["views"] = views[post["kind"].(string)+":"+post["id"].(string)]
+	}
 }

@@ -75,6 +75,20 @@ func TestPublicProfilesShowOnlyPublicDetails(t *testing.T) {
 	if identity, _ := body["provider_identity"].(map[string]any); identity == nil || identity["name"] != "Chizzy Hotel" {
 		t.Fatal("the badge and pictures come with the page", raw)
 	}
+	// Grid tiles: a video mark and the real view count, like a TikTok profile.
+	if _, err := db.Exec(ctx, `ALTER TABLE provider_listings ADD COLUMN IF NOT EXISTS attributes jsonb DEFAULT '{}'; UPDATE provider_listings SET attributes='{"video_urls":["https://v.example/a.m3u8"]}' WHERE title='Hall'; CREATE TABLE IF NOT EXISTS discovery_daily_metrics(kind text,listing_id uuid,day date DEFAULT current_date,views bigint DEFAULT 0); INSERT INTO discovery_daily_metrics(kind,listing_id,views) SELECT 'service',id,7 FROM provider_listings WHERE title='Hall'`); err != nil {
+		t.Fatal(err)
+	}
+	_, grid, gridRaw := get("/providers/" + shop + "/profile")
+	for _, item := range grid["posts"].([]any) {
+		post := item.(map[string]any)
+		if post["title"] == "Hall" && (post["has_video"] != true || post["views"].(float64) != 7) {
+			t.Fatal("hall has a video and 7 views", gridRaw)
+		}
+		if post["title"] == "Soap" && (post["has_video"] != false || post["views"].(float64) != 0) {
+			t.Fatal("soap has no video and no views", gridRaw)
+		}
+	}
 	if strings.Contains(raw, "Draft room") || strings.Contains(raw, "+234") {
 		t.Fatal("drafts and phone numbers must never show", raw)
 	}
