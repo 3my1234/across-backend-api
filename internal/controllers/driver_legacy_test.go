@@ -97,6 +97,11 @@ func TestDriverLegacyEvidenceEligibilityAndNearby(t *testing.T) {
 	uploadJSON := fmt.Sprintf(`{"document_type":"drivers_license","document_url":%q}`, s3.ObjectURL("private/providers/"+p+"/verification/evidence/license.jpg"))
 	communityCall(t, app, "POST", "/documents", owner, uploadJSON, 503)
 
+	vehicleSQL, err := os.ReadFile("../../migrations/144_driver_vehicle_details.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	safetyExec(t, db, string(vehicleSQL))
 	payload := func() string {
 		return fmt.Sprintf(`{"listing_id":%q,"latitude":9.08,"longitude":7.45,"accuracy_m":20,"captured_at":%q}`, listing, time.Now().Format(time.RFC3339Nano))
 	}

@@ -58,6 +58,11 @@ func (m *ProviderMarketplaceController) DriverAvailability(c *fiber.Ctx) error {
 	if req.CapturedAt.IsZero() || age > time.Minute || age < -15*time.Second {
 		return fiber.NewError(422, "Refresh your current location before going online")
 	}
+	if blocked, err := m.vehicleBlocksOnline(ctx, provider); err != nil {
+		return fiber.ErrInternalServerError
+	} else if blocked != "" {
+		return fiber.NewError(403, blocked)
+	}
 	// Upsert is a single statement; ownership, verification and listing approval
 	// are checked on every heartbeat, including revocations while already online.
 	var eligible, published bool
@@ -117,9 +122,12 @@ func (m *ProviderMarketplaceController) NearbyDrivers(c *fiber.Ctx) error {
 	// current entitlement. The lateral fence permits stopping after 25 eligible
 	// results; there is no candidate pre-limit that could hide an eligible driver
 	// behind revoked or unpaid providers. Recheck every eligibility on each read.
-	rows, err := m.db.Query(ctx, `SELECT c.id,c.provider_id,c.title,c.description,c.category,c.media_urls,c.city,c.country_code,c.price,c.currency_code,c.pricing_unit,i.paid_active,c.updated_at,c.expires_at,c.transport_kind,c.distance
+	rows, err := m.db.Query(ctx, `SELECT c.id,c.provider_id,c.title,c.description,c.category,c.media_urls,c.city,c.country_code,c.price,c.currency_code,c.pricing_unit,i.paid_active,c.updated_at,c.expires_at,c.transport_kind,c.distance,c.accuracy_m,
+ v.vehicle_type,v.make_model,v.colour,v.plate_number,COALESCE(v.status,'missing'),
+ COALESCE((SELECT CASE WHEN status='approved' THEN document_url END FROM provider_verification_documents WHERE provider_id=c.provider_id::uuid AND document_type='driver_face' ORDER BY created_at DESC,id DESC LIMIT 1),''),
+ COALESCE((SELECT CASE WHEN status='approved' THEN document_url END FROM provider_verification_documents WHERE provider_id=c.provider_id::uuid AND document_type='driver_vehicle' ORDER BY created_at DESC,id DESC LIMIT 1),'')
  FROM (SELECT * FROM (
- SELECT l.id::text,l.provider_id::text,l.title,l.description,l.category,l.media_urls,l.city,l.country_code,l.price,l.currency_code,l.pricing_unit,l.plan_slot,d.updated_at,d.expires_at,CASE WHEN (l.category||' '||l.title) ~* '(^|[^a-z])(riders?|couriers?|dispatch|motorcycle[ -]+delivery)([^a-z]|$)' THEN 'courier' WHEN (l.category||' '||l.title) ~* '(^|[^a-z])(delivery|logistics|transport|trucking)([^a-z]|$)' THEN 'delivery' ELSE 'passenger' END AS transport_kind,
+ SELECT l.id::text,l.provider_id::text,l.title,l.description,l.category,l.media_urls,l.city,l.country_code,l.price,l.currency_code,l.pricing_unit,l.plan_slot,d.updated_at,d.expires_at,d.accuracy_m,CASE WHEN (l.category||' '||l.title) ~* '(^|[^a-z])(riders?|couriers?|dispatch|motorcycle[ -]+delivery)([^a-z]|$)' THEN 'courier' WHEN (l.category||' '||l.title) ~* '(^|[^a-z])(delivery|logistics|transport|trucking)([^a-z]|$)' THEN 'delivery' ELSE 'passenger' END AS transport_kind,
  6371*2*asin(sqrt(LEAST(1.0,power(sin(radians(d.latitude-$1)/2),2)+cos(radians($1))*cos(radians(d.latitude))*power(sin(radians(d.longitude-$2)/2),2)))) AS distance
  FROM provider_driver_presence d JOIN provider_listings l ON l.id=d.listing_id AND l.provider_id=d.provider_id
 
@@ -128,12 +136,16 @@ func (m *ProviderMarketplaceController) NearbyDrivers(c *fiber.Ctx) error {
  OR point(d.longitude,d.latitude)<@box(point($2-$4-360,$1-$3),point($2+$4-360,$1+$3))
  OR point(d.longitude,d.latitude)<@box(point($2-$4+360,$1-$3),point($2+$4+360,$1+$3)))) spatial WHERE distance<=$5 AND ($6='all' OR transport_kind=$6) ORDER BY distance,id OFFSET 0) c
  JOIN LATERAL (SELECT i.paid_active FROM provider_public_identity i WHERE i.provider_id=c.provider_id::uuid AND c.plan_slot<=i.listing_limit AND i.verified AND i.paid_active AND driver_documents_approved(i.provider_id) OFFSET 0) i ON true
+ LEFT JOIN driver_vehicle_details v ON v.provider_id=c.provider_id::uuid
  ORDER BY c.distance,c.id LIMIT 25`, lat, lon, deltaLat, deltaLon, radius, kind)
 	if err != nil {
 		return fiber.NewError(503, "Nearby drivers are temporarily unavailable")
 	}
 	defer rows.Close()
 	items := []fiber.Map{}
+	// Photo links are signed as of the start of a 5-minute window, so the list (read
+	// every few seconds) keeps the same links and phones do not download photos again.
+	window := time.Now().UTC().Truncate(5 * time.Minute)
 	for rows.Next() {
 		var id, provider, title, description, category, city, country, currency, unit string
 		var media []string
@@ -141,12 +153,18 @@ func (m *ProviderMarketplaceController) NearbyDrivers(c *fiber.Ctx) error {
 		var distance float64
 		var promoted bool
 		var updatedAt, expiresAt time.Time
-		var transportKind string
-		if err = rows.Scan(&id, &provider, &title, &description, &category, &media, &city, &country, &price, &currency, &unit, &promoted, &updatedAt, &expiresAt, &transportKind, &distance); err != nil {
+		var transportKind, vehicleStatus, facePhoto, vehiclePhoto string
+		var accuracy *float64
+		var vehicleType, makeModel, colour, plate *string
+		if err = rows.Scan(&id, &provider, &title, &description, &category, &media, &city, &country, &price, &currency, &unit, &promoted, &updatedAt, &expiresAt, &transportKind, &distance, &accuracy, &vehicleType, &makeModel, &colour, &plate, &vehicleStatus, &facePhoto, &vehiclePhoto); err != nil {
 			return fiber.ErrInternalServerError
 		}
 		media = (&CatalogController{s3: m.s3}).normalizeImageURLs(media)
-		items = append(items, fiber.Map{"id": id, "provider_id": provider, "title": title, "description": description, "category": category, "media_urls": media, "city": city, "country_code": country, "price": price, "currency_code": currency, "pricing_unit": unit, "listing_type": "artisan", "distance_km": math.Round(distance*2) / 2, "nearby_driver": true, "contact_available": true, "transport_kind": transportKind, "location_updated_at": updatedAt, "location_age_seconds": int(math.Max(0, time.Since(updatedAt).Seconds())), "fresh_for_seconds": int(math.Max(0, math.Min(120, time.Until(expiresAt).Seconds()))), "availability_expires_at": expiresAt})
+		items = append(items, fiber.Map{"id": id, "provider_id": provider, "title": title, "description": description, "category": category, "media_urls": media, "city": city, "country_code": country, "price": price, "currency_code": currency, "pricing_unit": unit, "listing_type": "artisan", "distance_km": math.Round(distance*10) / 10, "distance_approximate": accuracy == nil || *accuracy > 100, "nearby_driver": true, "contact_available": true, "transport_kind": transportKind, "location_updated_at": updatedAt, "location_age_seconds": int(math.Max(0, time.Since(updatedAt).Seconds())), "fresh_for_seconds": int(math.Max(0, math.Min(120, time.Until(expiresAt).Seconds()))), "availability_expires_at": expiresAt, "vehicle_status": vehicleStatus, "vehicle": nil, "face_photo_url": m.driverPhotoURL(provider, facePhoto, window), "vehicle_photo_url": m.driverPhotoURL(provider, vehiclePhoto, window)})
+		// Customers only see details an admin has checked against the photos.
+		if vehicleStatus == "approved" && vehicleType != nil {
+			items[len(items)-1]["vehicle"] = fiber.Map{"vehicle_type": *vehicleType, "make_model": *makeModel, "colour": *colour, "plate_number": *plate}
+		}
 	}
 	if rows.Err() != nil {
 		return fiber.ErrInternalServerError
@@ -154,4 +172,20 @@ func (m *ProviderMarketplaceController) NearbyDrivers(c *fiber.Ctx) error {
 	rows.Close()
 	// Retain only provider identity and approximate distance. Never return coordinates.
 	return providerIdentityJSON(c, m.db, fiber.Map{"items": items, "approximate_distances": true, "expires_in": 30}, m.s3)
+}
+
+// driverPhotoURL signs a reviewed driver photo for the nearby list, or returns "".
+func (m *ProviderMarketplaceController) driverPhotoURL(provider, raw string, window time.Time) string {
+	if raw == "" || m.s3 == nil || !m.s3.Configured() {
+		return ""
+	}
+	key := m.s3.KeyFromURL(raw)
+	if !strings.HasPrefix(key, "private/providers/"+provider+"/verification/evidence/") || strings.Contains(key, "..") {
+		return ""
+	}
+	signed, err := m.s3.ObjectGetURLAt(key, window, 10*time.Minute)
+	if err != nil {
+		return ""
+	}
+	return signed
 }

@@ -123,14 +123,22 @@ func (s *S3) ObjectHeadURL(key string, expires time.Duration) (string, error) {
 func (s *S3) ObjectDeleteURL(key string, expires time.Duration) (string, error) {
 	return s.objectReadURL(key, expires, http.MethodDelete)
 }
+// ObjectGetURLAt signs as of a fixed moment, so repeated requests inside one window get
+// the same link and phones can keep the image cached instead of downloading it again.
+func (s *S3) ObjectGetURLAt(key string, signedAt time.Time, expires time.Duration) (string, error) {
+	return s.objectReadURLAt(key, expires, http.MethodGet, signedAt)
+}
 func (s *S3) objectReadURL(key string, expires time.Duration, method string) (string, error) {
+	return s.objectReadURLAt(key, expires, method, time.Now())
+}
+func (s *S3) objectReadURLAt(key string, expires time.Duration, method string, signedAt time.Time) (string, error) {
 	if !s.Configured() {
 		return "", errors.New("s3 is not configured")
 	}
 	if expires <= 0 {
 		expires = 10 * time.Minute
 	}
-	now := time.Now().UTC()
+	now := signedAt.UTC()
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
 	credentialScope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, s.region)

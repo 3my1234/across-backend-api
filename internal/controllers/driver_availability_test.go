@@ -19,7 +19,7 @@ func TestDriverAvailabilityPrivacyExpiryAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec(ctx, `CREATE TABLE provider_verification_documents(provider_id uuid,document_type text,status text);`); err != nil {
+	if _, err = db.Exec(ctx, `CREATE TABLE provider_verification_documents(provider_id uuid,document_type text,status text,id uuid DEFAULT gen_random_uuid(),document_url text DEFAULT '',created_at timestamptz DEFAULT now());`); err != nil {
 		t.Fatal(err)
 	}
 	driverSQL, e := os.ReadFile("../../migrations/096_driver_documents.sql")
@@ -44,6 +44,14 @@ func TestDriverAvailabilityPrivacyExpiryAndRevocation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Drivers approved before vehicle details existed keep going online (grace).
+	vehicleSQL, e := os.ReadFile("../../migrations/144_driver_vehicle_details.sql")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, err = db.Exec(ctx, string(vehicleSQL)); err != nil {
+		t.Fatal(err)
+	}
 	// Nearby transport presence requires paid access even though ordinary free
 	// service listings remain available in the normal marketplace.
 	plan, sub := uuid.NewString(), uuid.NewString()
@@ -62,6 +70,10 @@ func TestDriverAvailabilityPrivacyExpiryAndRevocation(t *testing.T) {
 	app.Put("/availability", market.DriverAvailability)
 	app.Delete("/availability", market.DriverAvailability)
 	app.Get("/nearby", market.NearbyDrivers)
+	app.Get("/vehicle", market.MyVehicle)
+	app.Put("/vehicle", market.MyVehicle)
+	app.Use("/admin", func(c *fiber.Ctx) error { c.Locals("admin_id", uuid.NewString()); return c.Next() })
+	app.Patch("/admin/:provider_id/vehicle", market.AdminVehicle)
 	payload := func(lat float64, at time.Time) string {
 		return fmt.Sprintf(`{"listing_id":%q,"latitude":%v,"longitude":7.45,"accuracy_m":20,"captured_at":%q}`, listing, lat, at.Format(time.RFC3339Nano))
 	}
@@ -99,7 +111,30 @@ func TestDriverAvailabilityPrivacyExpiryAndRevocation(t *testing.T) {
 		}
 	}
 	closePayload := fmt.Sprintf(`{"listing_id":%q,"latitude":9.08099,"longitude":7.451,"accuracy_m":20,"captured_at":%q}`, secondListing, time.Now().Format(time.RFC3339Nano))
+	// A new driver adds vehicle details before going online; customers see them only once approved.
+	if got := communityCall(t, app, "GET", "/vehicle", secondOwner, "", 200); got["vehicle"] != nil || got["required_to_go_online"] != true {
+		t.Fatal("new driver has no details yet", got)
+	}
+	communityCall(t, app, "PUT", "/availability", secondOwner, closePayload, 403) // vehicle details missing
+	communityCall(t, app, "PUT", "/vehicle", secondOwner, `{"vehicle_type":"boat","make_model":"Toyota Sienna","colour":"Silver","plate_number":"ABC 123 DE"}`, 422)
+	communityCall(t, app, "PUT", "/vehicle", secondOwner, `{"vehicle_type":"minivan","make_model":"Toyota Sienna","colour":"Silver","plate_number":"abc!!"}`, 422)
+	if got := communityCall(t, app, "PUT", "/vehicle", secondOwner, `{"vehicle_type":"minivan","make_model":" Toyota   Sienna ","colour":"Silver","plate_number":"abc 123  de"}`, 200)["vehicle"].(map[string]any); got["plate_number"] != "ABC 123 DE" || got["make_model"] != "Toyota Sienna" || got["status"] != "pending" {
+		t.Fatal("details tidied and waiting for review", got)
+	}
 	communityCall(t, app, "PUT", "/availability", secondOwner, closePayload, 200)
+	pending := communityCall(t, app, "GET", "/nearby?latitude=9.081&longitude=7.451", outsider, "", 200)["items"].([]any)[0].(map[string]any)
+	if pending["vehicle"] != nil || pending["vehicle_status"] != "pending" || pending["distance_km"].(float64) != 0 || pending["distance_approximate"] != false {
+		t.Fatal("unchecked details hidden, distance to 100 m", pending)
+	}
+	communityCall(t, app, "PATCH", "/admin/"+secondProvider+"/vehicle", "", `{"status":"rejected"}`, 422)
+	communityCall(t, app, "PATCH", "/admin/"+secondProvider+"/vehicle", "", `{"status":"approved"}`, 200)
+	approved := communityCall(t, app, "GET", "/nearby?latitude=9.081&longitude=7.451", outsider, "", 200)["items"].([]any)[0].(map[string]any)
+	if v, ok := approved["vehicle"].(map[string]any); !ok || v["vehicle_type"] != "minivan" || v["plate_number"] != "ABC 123 DE" || v["colour"] != "Silver" {
+		t.Fatal("approved details shown", approved)
+	}
+	if old := communityCall(t, app, "GET", "/nearby?latitude=9.081&longitude=7.451", outsider, "", 200)["items"].([]any)[1].(map[string]any); old["vehicle_status"] != "missing" || old["vehicle"] != nil {
+		t.Fatal("earlier driver stays visible without details", old)
+	}
 	ordered := communityCall(t, app, "GET", "/nearby?latitude=9.081&longitude=7.451", outsider, "", 200)["items"].([]any)
 	if len(ordered) != 2 || ordered[0].(map[string]any)["id"] != secondListing {
 		t.Fatal("current GPS proximity order lost", ordered)
