@@ -1,7 +1,8 @@
 // image-backfill makes small display versions of pictures uploaded before image
 // processing was switched on. Originals are kept and listings are not edited.
 // Usage: image-backfill            (measure only)
-//        image-backfill -apply     (store small versions, print the link mapping)
+//
+//	image-backfill -apply     (store small versions, print the link mapping)
 package main
 
 import (
