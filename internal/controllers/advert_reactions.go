@@ -180,7 +180,7 @@ func (d *DiscoveryController) addAdvertReactionCounts(ctx context.Context, items
 	for _, item := range items {
 		kinds, ids = append(kinds, item.Kind), append(ids, item.ID)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
 	defer cancel()
 	rows, err := d.db.Query(ctx, `SELECT r.kind||':'||r.listing_id::text,count(*) FILTER (WHERE r.reaction='love'),count(*) FILTER (WHERE r.reaction='save')
  FROM advert_reactions r JOIN unnest($1::text[],$2::uuid[]) w(kind,id) ON w.kind=r.kind AND w.id=r.listing_id GROUP BY 1`, kinds, ids)
@@ -210,4 +210,67 @@ func (d *DiscoveryController) addAdvertReactionCounts(ctx context.Context, items
 		}
 		items[i].Stats.Loves, items[i].Stats.Saves = n[0], n[1]
 	}
+}
+
+type advertCounts struct {
+	Loves int64 `json:"loves"`
+	Saves int64 `json:"saves"`
+	Views int64 `json:"views"`
+}
+
+// loadAdvertCounts reads the live heart, save and view numbers for up to 50 adverts.
+func loadAdvertCounts(ctx context.Context, db *pgxpool.Pool, kinds, ids []string) (map[string]advertCounts, error) {
+	rows, err := db.Query(ctx, `SELECT w.kind||':'||w.id::text,
+ (SELECT count(*) FROM advert_reactions r WHERE r.kind=w.kind AND r.listing_id=w.id AND r.reaction='love'),
+ (SELECT count(*) FROM advert_reactions r WHERE r.kind=w.kind AND r.listing_id=w.id AND r.reaction='save'),
+ COALESCE((SELECT sum(m.views) FROM discovery_daily_metrics m WHERE m.kind=w.kind AND m.listing_id=w.id),0)::bigint
+ FROM unnest($1::text[],$2::uuid[]) w(kind,id)`, kinds, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := map[string]advertCounts{}
+	for rows.Next() {
+		var key string
+		var n advertCounts
+		if err := rows.Scan(&key, &n.Loves, &n.Saves, &n.Views); err != nil {
+			return nil, err
+		}
+		counts[key] = n
+	}
+	return counts, rows.Err()
+}
+
+// advertItems reads "kind:id,kind:id" (up to 50) from the items query value.
+func advertItems(c *fiber.Ctx) (kinds, ids []string) {
+	seen := map[string]bool{}
+	for _, key := range strings.Split(c.Query("items"), ",") {
+		kind, id, ok := strings.Cut(strings.TrimSpace(key), ":")
+		if !ok || (kind != "product" && kind != "service") || uuid.Validate(id) != nil || seen[kind+id] {
+			continue
+		}
+		seen[kind+id] = true
+		kinds, ids = append(kinds, kind), append(ids, id)
+		if len(ids) == 50 {
+			break
+		}
+	}
+	return kinds, ids
+}
+
+// Counts gives the current hearts, saves and views for adverts already on screen, so
+// numbers stay right when the app shows a list it loaded earlier. Counts are public.
+func (a *AdvertReactionController) Counts(c *fiber.Ctx) error {
+	c.Set("Cache-Control", "no-store")
+	kinds, ids := advertItems(c)
+	counts := map[string]advertCounts{}
+	if len(ids) > 0 {
+		ctx, cancel := context.WithTimeout(c.Context(), 3*time.Second)
+		defer cancel()
+		var err error
+		if counts, err = loadAdvertCounts(ctx, a.db, kinds, ids); err != nil {
+			return fiber.NewError(fiber.StatusServiceUnavailable, "Counts are not available right now")
+		}
+	}
+	return c.JSON(fiber.Map{"counts": counts})
 }

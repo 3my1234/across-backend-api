@@ -81,6 +81,23 @@ func TestAdvertReactionsLoveSaveAndCounts(t *testing.T) {
 	if got := communityCall(t, app, "DELETE", path+"/love", b, "", 200); got["count"].(float64) != 1 || got["on"] != false {
 		t.Fatal("un-heart", got)
 	}
+	// Live counts for adverts already on screen: public, and views add up across days.
+	app.Get("/adverts/counts", reactions.Counts)
+	index, err := os.ReadFile("../../migrations/145_advert_count_lookup.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(string(index))
+	exec(`INSERT INTO discovery_daily_metrics(provider_id,kind,listing_id,placement,day,views) VALUES($1,'product',$2,'promoted',current_date,5),($1,'product',$2,'recommended',current_date-1,3)`, provider, product)
+	other := uuid.NewString()
+	counts := communityCall(t, app, "GET", "/adverts/counts?items=product:"+product+",product:"+product+",service:"+other+",bad:x", "", "", 200)["counts"].(map[string]any)
+	live := counts["product:"+product].(map[string]any)
+	if len(counts) != 2 || live["loves"].(float64) != 1 || live["saves"].(float64) != 1 || live["views"].(float64) != 8 {
+		t.Fatal("live counts", counts)
+	}
+	if none := counts["service:"+other].(map[string]any); none["loves"].(float64) != 0 || none["views"].(float64) != 0 {
+		t.Fatal("unknown advert counts", none)
+	}
 	// A taken-down listing stays in the saved list as unavailable, and can be removed.
 	exec(`UPDATE products SET is_active=false WHERE id=$1`, product)
 	saved = communityCall(t, app, "GET", "/adverts/saved", a, "", 200)["items"].([]any)
