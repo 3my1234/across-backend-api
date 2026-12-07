@@ -72,8 +72,9 @@ func (a *AdvertReactionController) set(c *fiber.Ctx, on bool) error {
 	if err != nil {
 		return fiber.ErrInternalServerError
 	}
+	// One row from the running totals, however many hearts the advert has.
 	var n int64
-	if err := a.db.QueryRow(c.Context(), `SELECT count(*) FROM advert_reactions WHERE kind=$1 AND listing_id=$2::uuid AND reaction=$3`, kind, id, reaction).Scan(&n); err != nil {
+	if err := a.db.QueryRow(c.Context(), `SELECT COALESCE((SELECT CASE WHEN $3='love' THEN loves ELSE saves END FROM advert_reaction_counts WHERE kind=$1 AND listing_id=$2::uuid),0)`, kind, id, reaction).Scan(&n); err != nil {
 		return fiber.ErrInternalServerError
 	}
 	return c.JSON(fiber.Map{"on": on, "count": n})
@@ -82,20 +83,14 @@ func (a *AdvertReactionController) set(c *fiber.Ctx, on bool) error {
 // Mine says which of the given adverts (kind:id, up to 50) the person hearted or saved.
 func (a *AdvertReactionController) Mine(c *fiber.Ctx) error {
 	userID, _ := c.Locals("user_id").(string)
-	var kinds, ids []string
-	for _, key := range strings.Split(c.Query("items"), ",") {
-		kind, id, ok := strings.Cut(strings.TrimSpace(key), ":")
-		if ok && (kind == "product" || kind == "service") && uuid.Validate(id) == nil {
-			kinds, ids = append(kinds, kind), append(ids, id)
-		}
-		if len(ids) == 50 {
-			break
-		}
-	}
+	kinds, ids := advertItems(c)
 	loved, saved := []string{}, []string{}
 	if len(ids) > 0 {
-		rows, err := a.db.Query(c.Context(), `SELECT r.kind||':'||r.listing_id::text,r.reaction FROM advert_reactions r
- JOIN unnest($2::text[],$3::uuid[]) w(kind,id) ON w.kind=r.kind AND w.id=r.listing_id WHERE r.user_id=$1::uuid`, userID, kinds, ids)
+		// Every part of the primary key is given, so each check is one index lookup
+		// even on an advert with millions of hearts.
+		rows, err := a.db.Query(c.Context(), `SELECT r.kind||':'||r.listing_id::text,r.reaction
+ FROM unnest($2::text[],$3::uuid[]) w(kind,id) CROSS JOIN (VALUES ('love'),('save')) x(reaction)
+ JOIN advert_reactions r ON r.kind=w.kind AND r.listing_id=w.id AND r.reaction=x.reaction AND r.user_id=$1::uuid`, userID, kinds, ids)
 		if err != nil {
 			return fiber.ErrInternalServerError
 		}
@@ -182,8 +177,8 @@ func (d *DiscoveryController) addAdvertReactionCounts(ctx context.Context, items
 	}
 	ctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
 	defer cancel()
-	rows, err := d.db.Query(ctx, `SELECT r.kind||':'||r.listing_id::text,count(*) FILTER (WHERE r.reaction='love'),count(*) FILTER (WHERE r.reaction='save')
- FROM advert_reactions r JOIN unnest($1::text[],$2::uuid[]) w(kind,id) ON w.kind=r.kind AND w.id=r.listing_id GROUP BY 1`, kinds, ids)
+	rows, err := d.db.Query(ctx, `SELECT t.kind||':'||t.listing_id::text,t.loves,t.saves
+ FROM unnest($1::text[],$2::uuid[]) w(kind,id) JOIN advert_reaction_counts t ON t.kind=w.kind AND t.listing_id=w.id`, kinds, ids)
 	if err != nil {
 		return
 	}
@@ -219,12 +214,13 @@ type advertCounts struct {
 }
 
 // loadAdvertCounts reads the live heart, save and view numbers for up to 50 adverts.
+// Each advert costs one row of running totals plus at most 270 daily view rows (90
+// days x 3 placements) found by index, so the cost does not grow with popularity.
 func loadAdvertCounts(ctx context.Context, db *pgxpool.Pool, kinds, ids []string) (map[string]advertCounts, error) {
 	rows, err := db.Query(ctx, `SELECT w.kind||':'||w.id::text,
- (SELECT count(*) FROM advert_reactions r WHERE r.kind=w.kind AND r.listing_id=w.id AND r.reaction='love'),
- (SELECT count(*) FROM advert_reactions r WHERE r.kind=w.kind AND r.listing_id=w.id AND r.reaction='save'),
+ COALESCE(t.loves,0),COALESCE(t.saves,0),
  COALESCE((SELECT sum(m.views) FROM discovery_daily_metrics m WHERE m.kind=w.kind AND m.listing_id=w.id),0)::bigint
- FROM unnest($1::text[],$2::uuid[]) w(kind,id)`, kinds, ids)
+ FROM unnest($1::text[],$2::uuid[]) w(kind,id) LEFT JOIN advert_reaction_counts t ON t.kind=w.kind AND t.listing_id=w.id`, kinds, ids)
 	if err != nil {
 		return nil, err
 	}
