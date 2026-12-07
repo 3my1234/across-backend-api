@@ -165,6 +165,9 @@ func Register(app *fiber.App, db, readDB *pgxpool.Pool, cache *redis.Client, cfg
 	})
 	v1.Get("/products/:product_id/recommendations", catalog.ListRecommendations)
 	v1.Get("/discovery", middleware.DistributedRateLimit(cache, "discovery", 60, time.Minute), discovery.Feed)
+	// Live advert numbers are public, like the adverts themselves: registered before the
+	// signed-in group so guests and the app's background refresh never need a session.
+	v1.Get("/adverts/counts", middleware.DistributedRateLimit(cache, "advert-counts", 120, time.Minute), controllers.NewAdvertReactionController(db).Counts)
 	v1.Post("/discovery/events", middleware.DistributedRateLimit(cache, "discovery-events", 120, time.Minute), discovery.Events)
 	v1.Get("/products/:product_id", catalog.GetProduct)
 	v1.Get("/products/:product_id/reviews", reviews.ListProductReviews)
@@ -462,7 +465,6 @@ func Register(app *fiber.App, db, readDB *pgxpool.Pool, cache *redis.Client, cfg
 	authed.Delete("/reviews/:kind/:review_id/helpful", helpfulLimit, helpful.Unmark)
 	reactions := controllers.NewAdvertReactionController(db)
 	reactionLimit := middleware.DistributedRateLimit(cache, "advert-reactions", 120, time.Minute)
-	v1.Get("/adverts/counts", middleware.DistributedRateLimit(cache, "advert-counts", 120, time.Minute), reactions.Counts)
 	authed.Get("/adverts/reactions/mine", reactionLimit, reactions.Mine)
 	authed.Get("/adverts/saved", reactionLimit, reactions.Saved)
 	authed.Post("/adverts/:kind/:id/:reaction", reactionLimit, reactions.Add)
