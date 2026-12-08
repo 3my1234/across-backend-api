@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"io"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -129,6 +131,26 @@ func TestFlightCardsEndToEnd(t *testing.T) {
 	migrate("133_flight_sellers.sql")
 	migrate("136_flight_iata_required.sql")
 	good := `{"flight_type":"local","from_city":"Abuja","to_city":"Lagos","price":140000,"discount_price":125000}`
+
+	// Until FLIGHTS_OPEN is on, every flight action says "coming soon"; managing and
+	// removing routes already saved, and turning flight selling off, still work.
+	app.Get("/search", m.SearchFlights)
+	app.Post("/seller-closed", m.SetFlightSeller)
+	for _, call := range [][3]string{{"POST", "/me/" + flights + "/flights", good}, {"GET", "/l/" + flights + "/flights", ""}, {"GET", "/search?from=Abuja&to=Lagos", ""}, {"POST", "/seller-closed", `{"on":true}`}} {
+		req := httptest.NewRequest(call[0], call[1], strings.NewReader(call[2]))
+		req.Header.Set("Actor", owner)
+		req.Header.Set("Content-Type", "application/json")
+		res, err := app.Test(req, 10000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != 403 || !strings.Contains(string(body), "coming soon") {
+			t.Fatal("flights closed", call[1], res.StatusCode, string(body))
+		}
+	}
+	m.cfg.FlightsOpen = true
 
 	// Flight sellers only: a business that has not chosen "I sell flight tickets" cannot add routes.
 	communityCall(t, app, "POST", "/me/"+flights+"/flights", owner, good, 422)

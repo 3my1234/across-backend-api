@@ -178,6 +178,11 @@ func Register(app *fiber.App, db, readDB *pgxpool.Pool, cache *redis.Client, cfg
 	v1.Get("/marketplace/listings/:listing_id", marketplaceController.GetPublicListing)
 	v1.Get("/marketplace/listings/:listing_id/reviews", marketplaceController.ListListingReviews)
 	v1.Get("/marketplace/listings/:listing_id/availability", marketplaceController.ListAvailability)
+	// Switches the app reads at start, so a feature can open without a new app build.
+	v1.Get("/features", func(c *fiber.Ctx) error {
+		c.Set("Cache-Control", "public, max-age=60")
+		return c.JSON(fiber.Map{"flights": cfg.FlightsOpen})
+	})
 	v1.Get("/marketplace/flights", middleware.DistributedRateLimit(cache, "flight-search", 60, time.Minute), marketplaceController.SearchFlights)
 	v1.Get("/marketplace/listings/:listing_id/flights", marketplaceController.ListFlights)
 	v1.Get("/marketplace/subscription-plans", marketplaceController.ListPlans)

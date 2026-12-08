@@ -49,6 +49,9 @@ type Config struct {
 	AsyncImageProcessing          bool
 	AsyncVideoProcessing          bool
 	StreamVideoEnabled            bool
+	// FlightsOpen turns on flight search, flight menus and flight sellers. Off until
+	// the flight approval is complete; the app shows "Coming soon" meanwhile.
+	FlightsOpen bool
 	CloudflareAccountID           string
 	CloudflareStreamToken         string
 	AsyncMessageNotifications     bool
@@ -160,6 +163,7 @@ func Load() Config {
 		AsyncImageProcessing:          envBool("ASYNC_IMAGE_PROCESSING", false),
 		AsyncVideoProcessing:          envBool("ASYNC_VIDEO_PROCESSING", false),
 		StreamVideoEnabled:            envBool("CLOUDFLARE_STREAM_ENABLED", false),
+		FlightsOpen:                   envBool("FLIGHTS_OPEN", false),
 		CloudflareAccountID:           env("CLOUDFLARE_ACCOUNT_ID", ""),
 		CloudflareStreamToken:         env("CLOUDFLARE_STREAM_API_TOKEN", ""),
 		AsyncMessageNotifications:     envBool("ASYNC_MESSAGE_NOTIFICATIONS", false),

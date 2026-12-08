@@ -119,7 +119,21 @@ func (m *ProviderMarketplaceController) flightRoutes(ctx context.Context, listin
 }
 
 // ListFlights is public: the routes customers may ask for.
+// FlightsComingSoon is shown wherever flights are used while FLIGHTS_OPEN is off.
+// Older apps show this text as it is, so it must read well on its own.
+const FlightsComingSoon = "Flights are coming soon on ATL Xpres. We will open them as soon as our flight approval is complete."
+
+func (m *ProviderMarketplaceController) flightsClosed() error {
+	if m.cfg.FlightsOpen {
+		return nil
+	}
+	return fiber.NewError(fiber.StatusForbidden, FlightsComingSoon)
+}
+
 func (m *ProviderMarketplaceController) ListFlights(c *fiber.Ctx) error {
+	if err := m.flightsClosed(); err != nil {
+		return err
+	}
 	if uuid.Validate(c.Params("listing_id")) != nil {
 		return fiber.ErrBadRequest
 	}
@@ -184,6 +198,9 @@ func (m *ProviderMarketplaceController) MyFlights(c *fiber.Ctx) error {
 }
 
 func (m *ProviderMarketplaceController) SaveFlight(c *fiber.Ctx) error {
+	if err := m.flightsClosed(); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(c.Context(), 5*time.Second)
 	defer cancel()
 	if err := m.ownFlightListing(ctx, c); err != nil {
@@ -378,6 +395,9 @@ func answerFlight(ctx context.Context, tx pgx.Tx, request, actor, status string)
 // SearchFlights lists every eligible provider's offers for a route, cheapest first, so
 // customers can compare. Places are matched by name, ignoring case.
 func (m *ProviderMarketplaceController) SearchFlights(c *fiber.Ctx) error {
+	if err := m.flightsClosed(); err != nil {
+		return err
+	}
 	from, to := strings.Join(strings.Fields(c.Query("from")), " "), strings.Join(strings.Fields(c.Query("to")), " ")
 	kind := strings.ToLower(strings.TrimSpace(c.Query("type")))
 	if len([]rune(from)) > 60 || len([]rune(to)) > 60 || (kind != "" && kind != "local" && kind != "international") {
@@ -424,6 +444,12 @@ func (m *ProviderMarketplaceController) SetFlightSeller(c *fiber.Ctx) error {
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return fiber.ErrBadRequest
+	}
+	// Turning it off stays allowed; turning it on waits for flights to open.
+	if req.On {
+		if err := m.flightsClosed(); err != nil {
+			return err
+		}
 	}
 	actor, _ := c.Locals("user_id").(string)
 	ctx, cancel := context.WithTimeout(c.Context(), 5*time.Second)

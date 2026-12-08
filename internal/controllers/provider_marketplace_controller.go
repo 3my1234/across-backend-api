@@ -561,6 +561,9 @@ func (m *ProviderMarketplaceController) Onboard(c *fiber.Ctx) error {
 		}
 		return fiber.NewError(fiber.StatusInternalServerError, "could not create provider profile")
 	}
+	if req.IsFlightSeller && !m.cfg.FlightsOpen {
+		return fiber.NewError(422, FlightsComingSoon+" Please turn off flight tickets to continue.")
+	}
 	if req.IsDriver && req.IsFlightSeller {
 		return fiber.NewError(422, "Choose either driver or rider, or flight tickets. Register a separate business for the other.")
 	}
@@ -1281,6 +1284,9 @@ func (m *ProviderMarketplaceController) CreateRequest(c *fiber.Ctx) error {
 	wanted := strings.ToLower(strings.TrimSpace(req.RequestType))
 	var flight *flightRequest
 	if strings.TrimSpace(req.FlightRouteID) != "" {
+		if err := m.flightsClosed(); err != nil {
+			return err
+		}
 		if len([]rune(req.Message)) > 500 {
 			return fiber.NewError(422, "Write a shorter note")
 		}
