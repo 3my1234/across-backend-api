@@ -165,7 +165,8 @@ func (a *AdvertReactionController) Saved(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"items": items})
 }
 
-// addAdvertReactionCounts fills heart and save counts. Like the other numbers they are
+// addAdvertReactionCounts fills heart, save and comment counts. The comment total is
+// read through to_jsonb so these counts keep working before migration 148 is applied. Like the other numbers they are
 // decoration: without migration 140 the adverts simply show no counts.
 func (d *DiscoveryController) addAdvertReactionCounts(ctx context.Context, items []discoveryItem) {
 	if len(items) == 0 {
@@ -177,20 +178,20 @@ func (d *DiscoveryController) addAdvertReactionCounts(ctx context.Context, items
 	}
 	ctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
 	defer cancel()
-	rows, err := d.db.Query(ctx, `SELECT t.kind||':'||t.listing_id::text,t.loves,t.saves
+	rows, err := d.db.Query(ctx, `SELECT t.kind||':'||t.listing_id::text,t.loves,t.saves,COALESCE((to_jsonb(t)->>'comments')::bigint,0)
  FROM unnest($1::text[],$2::uuid[]) w(kind,id) JOIN advert_reaction_counts t ON t.kind=w.kind AND t.listing_id=w.id`, kinds, ids)
 	if err != nil {
 		return
 	}
 	defer rows.Close()
-	counts := map[string][2]int64{}
+	counts := map[string][3]int64{}
 	for rows.Next() {
 		var key string
-		var loves, saves int64
-		if rows.Scan(&key, &loves, &saves) != nil {
+		var loves, saves, comments int64
+		if rows.Scan(&key, &loves, &saves, &comments) != nil {
 			return
 		}
-		counts[key] = [2]int64{loves, saves}
+		counts[key] = [3]int64{loves, saves, comments}
 	}
 	if rows.Err() != nil {
 		return
@@ -203,14 +204,15 @@ func (d *DiscoveryController) addAdvertReactionCounts(ctx context.Context, items
 		if items[i].Stats == nil {
 			items[i].Stats = &advertStats{}
 		}
-		items[i].Stats.Loves, items[i].Stats.Saves = n[0], n[1]
+		items[i].Stats.Loves, items[i].Stats.Saves, items[i].Stats.Comments = n[0], n[1], n[2]
 	}
 }
 
 type advertCounts struct {
-	Loves int64 `json:"loves"`
-	Saves int64 `json:"saves"`
-	Views int64 `json:"views"`
+	Loves    int64 `json:"loves"`
+	Saves    int64 `json:"saves"`
+	Views    int64 `json:"views"`
+	Comments int64 `json:"comments"`
 }
 
 // loadAdvertCounts reads the live heart, save and view numbers for up to 50 adverts.
@@ -218,7 +220,7 @@ type advertCounts struct {
 // days x 3 placements) found by index, so the cost does not grow with popularity.
 func loadAdvertCounts(ctx context.Context, db *pgxpool.Pool, kinds, ids []string) (map[string]advertCounts, error) {
 	rows, err := db.Query(ctx, `SELECT w.kind||':'||w.id::text,
- COALESCE(t.loves,0),COALESCE(t.saves,0),
+ COALESCE(t.loves,0),COALESCE(t.saves,0),COALESCE((to_jsonb(t)->>'comments')::bigint,0),
  COALESCE((SELECT sum(m.views) FROM discovery_daily_metrics m WHERE m.kind=w.kind AND m.listing_id=w.id),0)::bigint
  FROM unnest($1::text[],$2::uuid[]) w(kind,id) LEFT JOIN advert_reaction_counts t ON t.kind=w.kind AND t.listing_id=w.id`, kinds, ids)
 	if err != nil {
@@ -229,7 +231,7 @@ func loadAdvertCounts(ctx context.Context, db *pgxpool.Pool, kinds, ids []string
 	for rows.Next() {
 		var key string
 		var n advertCounts
-		if err := rows.Scan(&key, &n.Loves, &n.Saves, &n.Views); err != nil {
+		if err := rows.Scan(&key, &n.Loves, &n.Saves, &n.Comments, &n.Views); err != nil {
 			return nil, err
 		}
 		counts[key] = n

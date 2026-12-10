@@ -168,6 +168,11 @@ func Register(app *fiber.App, db, readDB *pgxpool.Pool, cache *redis.Client, cfg
 	// Live advert numbers are public, like the adverts themselves: registered before the
 	// signed-in group so guests and the app's background refresh never need a session.
 	v1.Get("/adverts/counts", middleware.DistributedRateLimit(cache, "advert-counts", 120, time.Minute), controllers.NewAdvertReactionController(db).Counts)
+	// Comments are public like the adverts; signing in adds "mine" and hides blocked people.
+	comments := controllers.NewAdvertCommentController(db, cfg.JWTSecret)
+	commentRead := middleware.DistributedRateLimit(cache, "advert-comments-read", 120, time.Minute)
+	v1.Get("/adverts/comments/:comment_id/replies", commentRead, comments.Replies)
+	v1.Get("/adverts/:kind/:id/comments", commentRead, comments.List)
 	v1.Post("/discovery/events", middleware.DistributedRateLimit(cache, "discovery-events", 120, time.Minute), discovery.Events)
 	v1.Get("/products/:product_id", catalog.GetProduct)
 	v1.Get("/products/:product_id/reviews", reviews.ListProductReviews)
@@ -472,6 +477,11 @@ func Register(app *fiber.App, db, readDB *pgxpool.Pool, cache *redis.Client, cfg
 	reactionLimit := middleware.DistributedRateLimit(cache, "advert-reactions", 120, time.Minute)
 	authed.Get("/adverts/reactions/mine", reactionLimit, reactions.Mine)
 	authed.Get("/adverts/saved", reactionLimit, reactions.Saved)
+	// Registered before the heart/save routes, whose ":reaction" would match "comments".
+	commentWrite := middleware.DistributedRateLimit(cache, "advert-comments-write", 20, time.Minute)
+	authed.Post("/adverts/comments/:comment_id/report", commentWrite, comments.Report)
+	authed.Delete("/adverts/comments/:comment_id", commentWrite, comments.Remove)
+	authed.Post("/adverts/:kind/:id/comments", commentWrite, comments.Create)
 	authed.Post("/adverts/:kind/:id/:reaction", reactionLimit, reactions.Add)
 	authed.Delete("/adverts/:kind/:id/:reaction", reactionLimit, reactions.Remove)
 	authed.Post("/marketplace/listings/:listing_id/reports", marketplaceController.ReportListing)

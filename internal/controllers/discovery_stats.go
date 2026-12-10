@@ -7,12 +7,13 @@ import (
 
 // advertStats are shown on each advert: real views, people who asked, and stars.
 type advertStats struct {
-	Views   int64   `json:"views"`
-	Asked   int64   `json:"asked"`
-	Reviews int64   `json:"reviews"`
-	Rating  float64 `json:"rating"`
-	Loves   int64   `json:"loves"`
-	Saves   int64   `json:"saves"`
+	Views    int64   `json:"views"`
+	Asked    int64   `json:"asked"`
+	Reviews  int64   `json:"reviews"`
+	Rating   float64 `json:"rating"`
+	Loves    int64   `json:"loves"`
+	Saves    int64   `json:"saves"`
+	Comments int64   `json:"comments"`
 }
 
 // addAdvertStats fills the numbers for one page of adverts in a single query. They are
