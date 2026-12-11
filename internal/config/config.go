@@ -21,53 +21,54 @@ type Config struct {
 	WebPushPrivateKey string
 	WebPushSubject    string
 
-	AppEnv                        string
-	EnableDevLogin                bool
-	HTTPAddr                      string
-	HTTPMaxInFlight               int
-	WorkerHealthAddr              string
-	WorkerRoles                   string
-	AllowedOrigins                string
-	TrustedProxyCIDRs             string
-	DatabaseURL                   string
-	DatabaseVerifiedVPNHost       string
-	DatabaseReadURL               string
-	MigrationDatabaseURL          string
-	RedisURL                      string
-	RedisTLSCAFile                string
-	RedisTLSCABase64              string
-	RedisAddr                     string
-	RedisPassword                 string
-	RedisDB                       int
-	RedisOptional                 bool
-	DatabaseMaxConns              int
-	DatabaseMinConns              int
-	DatabaseReadMaxConns          int
-	DatabaseReadMinConns          int
-	RedisPoolSize                 int
-	RedisMinIdleConns             int
-	AsyncImageProcessing          bool
-	AsyncVideoProcessing          bool
-	StreamVideoEnabled            bool
+	AppEnv                  string
+	EnableDevLogin          bool
+	HTTPAddr                string
+	HTTPMaxInFlight         int
+	WorkerHealthAddr        string
+	WorkerRoles             string
+	AllowedOrigins          string
+	TrustedProxyCIDRs       string
+	DatabaseURL             string
+	DatabaseVerifiedVPNHost string
+	DatabaseReadURL         string
+	MigrationDatabaseURL    string
+	RedisURL                string
+	RedisTLSCAFile          string
+	RedisTLSCABase64        string
+	RedisAddr               string
+	RedisPassword           string
+	RedisDB                 int
+	RedisOptional           bool
+	DatabaseMaxConns        int
+	DatabaseMinConns        int
+	DatabaseReadMaxConns    int
+	DatabaseReadMinConns    int
+	RedisPoolSize           int
+	RedisMinIdleConns       int
+	AsyncImageProcessing    bool
+	AsyncVideoProcessing    bool
+	StreamVideoEnabled      bool
 	// FlightsOpen turns on flight search, flight menus and flight sellers. Off until
 	// the flight approval is complete; the app shows "Coming soon" meanwhile.
-	FlightsOpen bool
-	CloudflareAccountID           string
-	CloudflareStreamToken         string
-	AsyncMessageNotifications     bool
-	RunInlineWorkers              bool
-	RunMigrations                 bool
-	RateLimitPerMinute            int
-	PublicCacheTTLSeconds         int
-	JWTSecret                     string
-	FlutterwaveSecretKey          string
-	EnableMockPayments            bool
-	FlutterwaveWebhookSecret      string
+	FlightsOpen               bool
+	CloudflareAccountID       string
+	CloudflareStreamToken     string
+	AsyncMessageNotifications bool
+	RunInlineWorkers          bool
+	RunMigrations             bool
+	RateLimitPerMinute        int
+	PublicCacheTTLSeconds     int
+	JWTSecret                 string
+	FlutterwaveSecretKey      string
+	EnableMockPayments        bool
+	FlutterwaveWebhookSecret  string
 	// Chat safety check (Claude). Empty key: the check says it is not available yet.
-	AnthropicAPIKey   string
-	SafetyAIModel     string
-	SafetyChecksDaily int
-	SafetyChecksTotal int // all people together per 24 hours, so a spend limit cannot be drained
+	AnthropicAPIKey               string
+	SafetyAIModel                 string
+	AssistantAIModel              string
+	SafetyChecksDaily             int
+	SafetyChecksTotal             int // all people together per 24 hours, so a spend limit cannot be drained
 	FlutterwaveCustomerPaysFees   bool
 	PrivyAppID                    string
 	PrivyAppSecret                string
@@ -177,6 +178,7 @@ func Load() Config {
 		FlutterwaveWebhookSecret:      env("FLUTTERWAVE_WEBHOOK_SECRET", ""),
 		AnthropicAPIKey:               env("ANTHROPIC_API_KEY", ""),
 		SafetyAIModel:                 env("SAFETY_AI_MODEL", "claude-haiku-5-5"),
+		AssistantAIModel:              env("ASSISTANT_AI_MODEL", "claude-haiku-5-5"),
 		SafetyChecksDaily:             envInt("SAFETY_CHECKS_PER_DAY", 10),
 		SafetyChecksTotal:             envInt("SAFETY_CHECKS_TOTAL_PER_DAY", 300),
 		FlutterwaveCustomerPaysFees:   envBool("FLUTTERWAVE_CUSTOMER_PAYS_FEES", false),

@@ -48,6 +48,7 @@ func Register(app *fiber.App, db, readDB *pgxpool.Pool, cache *redis.Client, cfg
 	marketplaceController := controllers.NewProviderMarketplaceController(db, cfg)
 	communityController := controllers.NewCommunityController(db, cfg, cache)
 	safetyController := controllers.NewSafetyController(db, cfg)
+	assistantController := controllers.NewAssistantController(cfg)
 	// Experimental limits, not a capacity claim. The Redis switch defaults off.
 	realtimeHub := realtime.NewHub(256, 3)
 	realtimeBridge := realtime.NewRedisBridge(cache, realtimeHub)
@@ -348,6 +349,8 @@ func Register(app *fiber.App, db, readDB *pgxpool.Pool, cache *redis.Client, cfg
 	authed.Get("/safety/status", safetyController.Status)
 	authed.Post("/safety/reports", safetyLimit, safetyController.Report)
 	authed.Post("/safety/check", safetyLimit, safetyController.Check)
+	// Ask ATL: a few questions a minute and 40 a day per person keep the AI cost bounded.
+	authed.Post("/assistant/ask", middleware.DistributedUserRateLimit(cache, "assistant", 6, time.Minute), middleware.DistributedUserRateLimit(cache, "assistant-day", 40, 24*time.Hour), assistantController.Ask)
 	authed.Get("/auth/session", authController.Session)
 	authed.Get("/profile/bootstrap", orders.BootstrapProfile)
 	authed.Post("/checkout/quote", orders.QuoteCheckout)
