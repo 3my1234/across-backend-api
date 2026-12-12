@@ -79,3 +79,25 @@ func TestAssistantRejectsEmptyAndOff(t *testing.T) {
 		}
 	}
 }
+
+func TestChatNotificationPreviewLikeWhatsApp(t *testing.T) {
+	long := strings.Repeat("a", 200)
+	cases := []struct {
+		in   conversationMessageInput
+		want string
+	}{
+		{conversationMessageInput{Body: "  Can you   see my chats  "}, "Can you see my chats"},
+		{conversationMessageInput{MediaKeys: []string{"a"}}, "\U0001F4F7 Photo"},
+		{conversationMessageInput{MediaKeys: []string{"a", "b"}}, "\U0001F4F7 Photos"},
+		{conversationMessageInput{Location: &chatLocation{}}, "\U0001F4CD Location"},
+		{conversationMessageInput{}, "Open your chat to read the message."},
+	}
+	for _, c := range cases {
+		if got := chatNotificationPreview(c.in); got != c.want {
+			t.Fatalf("preview %q, want %q", got, c.want)
+		}
+	}
+	if got := []rune(chatNotificationPreview(conversationMessageInput{Body: long})); len(got) != 140 || got[139] != '…' {
+		t.Fatalf("long text is clipped to 140 with an ellipsis, got %d", len(got))
+	}
+}

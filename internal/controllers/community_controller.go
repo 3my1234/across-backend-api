@@ -716,7 +716,8 @@ func (s *CommunityController) Send(c *fiber.Ctx) error {
 		return communityError(err)
 	}
 	if fresh {
-		if err = s.notifyRoom(c.Context(), tx, room, actor, mid, "New chat message", input.Body); err != nil {
+		// Like WhatsApp: the sender's name on top and the message itself below.
+		if err = s.notifyRoom(c.Context(), tx, room, actor, mid, chatSenderName(c.Context(), s.db, room, actor), chatNotificationPreview(input)); err != nil {
 			return messageNotificationError(c, err)
 		}
 	}
@@ -758,7 +759,7 @@ const communityNotificationBatchSQL = `WITH recipients AS MATERIALIZED (
  ORDER BY p.user_id LIMIT $7
 ), inserted AS (
  INSERT INTO notifications(user_id,order_id,batch_id,type,title,body,data,event_key)
- SELECT user_id,NULL::uuid,NULL::uuid,'social_message',$4::text,'Open your chat to read the message.',$5::jsonb,
+ SELECT user_id,NULL::uuid,NULL::uuid,'social_message',$4::text,$8::text,$5::jsonb,
  'shared-chat:'||$3::text||':'||user_id::text FROM recipients
  ON CONFLICT DO NOTHING RETURNING id
 )
@@ -766,6 +767,10 @@ SELECT (SELECT user_id::text FROM recipients ORDER BY user_id DESC LIMIT 1),
  (SELECT count(*) FROM recipients),(SELECT count(*) FROM inserted)`
 
 func (s *CommunityController) notifyRoom(ctx context.Context, tx pgx.Tx, room, actor, message, title, body string) error {
+	body = clipNotificationText(strings.Join(strings.Fields(body), " "), 140)
+	if body == "" {
+		body = "Open your chat to read the message."
+	}
 	// All batches remain in the caller's business transaction. Per-row database
 	// triggers still create each recipient's durable delivery records.
 	data, err := marshalNotificationData(map[string]any{"view": "messages", "chat_room_id": room, "sender_user_id": actor})
@@ -775,17 +780,17 @@ func (s *CommunityController) notifyRoom(ctx context.Context, tx pgx.Tx, room, a
 	if s.market != nil && s.market.cfg.AsyncMessageNotifications {
 		_, err = tx.Exec(ctx, `INSERT INTO message_notification_jobs(event_key,recipient_ids,type,title,body,data)
 SELECT 'shared-chat:'||$3::text,coalesce(array_agg(p.user_id ORDER BY p.user_id),'{}'::uuid[]),
-'social_message',$4::text,'Open your chat to read the message.',$5::jsonb
+'social_message',$4::text,$6::text,$5::jsonb
 FROM chat_participants p WHERE p.room_id=$1::uuid AND p.state='active' AND p.user_id<>$2::uuid
 AND NOT EXISTS(SELECT 1 FROM social_blocks b WHERE (b.blocker_id=p.user_id AND b.blocked_id=$2::uuid) OR (b.blocked_id=p.user_id AND b.blocker_id=$2::uuid))
-ON CONFLICT(event_key) DO NOTHING`, room, actor, message, title, data)
+ON CONFLICT(event_key) DO NOTHING`, room, actor, message, title, data, body)
 		return err
 	}
 	var cursor *string
 	for {
 		var last *string
 		var selected, inserted int
-		if err = tx.QueryRow(ctx, communityNotificationBatchSQL, room, actor, message, title, data, cursor, communityNotificationBatchSize).Scan(&last, &selected, &inserted); err != nil {
+		if err = tx.QueryRow(ctx, communityNotificationBatchSQL, room, actor, message, title, data, cursor, communityNotificationBatchSize, body).Scan(&last, &selected, &inserted); err != nil {
 			return err
 		}
 		if selected < communityNotificationBatchSize {
@@ -854,4 +859,44 @@ func (s *CommunityController) Report(c *fiber.Ctx) error {
 		return communityError(err)
 	}
 	return c.SendStatus(201)
+}
+
+// chatSenderName is the name the receiver knows: the business name when the sender
+// is in this chat as a business, otherwise the person's name.
+// It reads outside the message transaction, so a failed lookup can never block a send.
+func chatSenderName(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, room, actor string) string {
+	var name string
+	err := db.QueryRow(ctx, `SELECT COALESCE(NULLIF(btrim((SELECT p.business_name FROM chat_participants sp JOIN provider_organizations p ON p.id=sp.provider_id
+ WHERE sp.room_id=$1::uuid AND sp.user_id=$2::uuid AND sp.role='provider' LIMIT 1)),''),NULLIF(btrim(u.full_name),''),'New chat message')
+ FROM users u WHERE u.id=$2::uuid`, room, actor).Scan(&name)
+	if err != nil || strings.TrimSpace(name) == "" {
+		return "New chat message"
+	}
+	return clipNotificationText(name, 60)
+}
+
+// chatNotificationPreview is the line shown under the name on the phone.
+func chatNotificationPreview(input conversationMessageInput) string {
+	text := strings.Join(strings.Fields(input.Body), " ")
+	switch {
+	case text != "":
+		return clipNotificationText(text, 140)
+	case len(input.MediaKeys) > 1:
+		return "\U0001F4F7 Photos"
+	case len(input.MediaKeys) == 1:
+		return "\U0001F4F7 Photo"
+	case input.Location != nil:
+		return "\U0001F4CD Location"
+	}
+	return "Open your chat to read the message."
+}
+
+func clipNotificationText(text string, limit int) string {
+	runes := []rune(strings.TrimSpace(text))
+	if len(runes) <= limit {
+		return string(runes)
+	}
+	return strings.TrimSpace(string(runes[:limit-1])) + "\u2026"
 }

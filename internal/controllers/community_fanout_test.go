@@ -40,7 +40,7 @@ func TestCommunityFanoutAtomicPrivateAndDeduplicated(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if err = controller.notifyRoom(ctx, tx, room, users[0], message, "New chat message", "Private text must not enter notification preview"); err != nil {
+		if err = controller.notifyRoom(ctx, tx, room, users[0], message, "Ada", "See you at the gate"); err != nil {
 			t.Fatal(err)
 		}
 		if commit {
@@ -70,7 +70,7 @@ func TestCommunityFanoutAtomicPrivateAndDeduplicated(t *testing.T) {
 		if err = rows.Scan(&id, &body, &view, &sender, &gotRoom, &key); err != nil {
 			t.Fatal(err)
 		}
-		if !expected[id] || body != "Open your chat to read the message." || view != "messages" || sender != users[0] || gotRoom != room || key != "shared-chat:"+message+":"+id {
+		if !expected[id] || body != "See you at the gate" || view != "messages" || sender != users[0] || gotRoom != room || key != "shared-chat:"+message+":"+id {
 			t.Fatal("recipient privacy, event key, or retry contract changed")
 		}
 		delete(expected, id)

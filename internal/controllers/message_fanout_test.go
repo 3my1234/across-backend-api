@@ -78,7 +78,7 @@ INSERT INTO social_blocks(blocker_id,blocked_id) VALUES($2,$5),($6,$2);`, pgx.Qu
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if err = c.notifyRoom(ctx, tx, room, sender, message, "New chat message", "SECRET BODY"); err != nil {
+		if err = c.notifyRoom(ctx, tx, room, sender, message, "Ada", "See you at the gate"); err != nil {
 			t.Fatal(err)
 		}
 		if commit {
@@ -118,7 +118,7 @@ UPDATE chat_participants SET state='active' WHERE user_id=$2;DELETE FROM chat_pa
 		if err = rows.Scan(&user, &body, &key, &sameTime); err != nil {
 			t.Fatal(err)
 		}
-		if !want[user] || body != "Open your chat to read the message." || key != "shared-chat:"+message+":"+user || !sameTime {
+		if !want[user] || body != "See you at the gate" || key != "shared-chat:"+message+":"+user || !sameTime {
 			t.Fatal("privacy, snapshot, event key or event timestamp changed")
 		}
 		delete(want, user)
