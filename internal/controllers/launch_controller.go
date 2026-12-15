@@ -27,6 +27,21 @@ func launchCheckoutBlocked() error {
 	return nil
 }
 
+// launchAccess: apps already on people's phones decide "can go online" and "has a plan"
+// from the subscription record, so an approved business without its own plan is shown
+// the free launch as active access. With no end date it shows the 30 days' notice we
+// promise, which keeps moving forward. Nil means: show the real record.
+func launchAccess(l traffic.Launch, approved bool, status string, end *time.Time, now time.Time) *time.Time {
+	if !l.Active || !approved || (status == "active" && end != nil && end.After(now)) {
+		return nil
+	}
+	if l.EndsAt != nil {
+		return l.EndsAt
+	}
+	until := now.Add(launchNotice)
+	return &until
+}
+
 // Features lists the switches the app reads, so behaviour can change without a new build.
 func Features(flights bool) fiber.Handler {
 	return func(c *fiber.Ctx) error {

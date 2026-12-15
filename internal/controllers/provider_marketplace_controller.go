@@ -739,6 +739,9 @@ func (m *ProviderMarketplaceController) MyProvider(c *fiber.Ctx) error {
 		}
 	}
 	required := m.subscriptionsRequired()
+	if until := launchAccess(traffic.Now().Launch, active && verification == "approved", subStatus, periodEnd, time.Now()); until != nil {
+		subStatus, subBillingMode, subBillingProvider, periodEnd = "active", "one_time", "free_launch", until
+	}
 	var transportRole string
 	if err := m.db.QueryRow(c.Context(), `SELECT COALESCE(to_jsonb(p)->>'transport_role','') FROM provider_organizations p WHERE id=$1::uuid`, id).Scan(&transportRole); err != nil {
 		return fiber.ErrInternalServerError

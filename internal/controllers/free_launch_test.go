@@ -346,3 +346,24 @@ func TestSignupWaitingLineOnlyWhenFull(t *testing.T) {
 		t.Fatal("room again", code, body)
 	}
 }
+
+func TestLaunchAccessForInstalledApps(t *testing.T) {
+	now := time.Now()
+	past, later := now.Add(-time.Hour), now.Add(40*24*time.Hour)
+	on := traffic.Launch{Active: true}
+	for name, got := range map[string]*time.Time{
+		"launch off":       launchAccess(traffic.Launch{}, true, "none", nil, now),
+		"not approved":     launchAccess(on, false, "none", nil, now),
+		"has its own plan": launchAccess(on, true, "active", &later, now),
+	} {
+		if got != nil {
+			t.Error(name, got)
+		}
+	}
+	if until := launchAccess(on, true, "active", &past, now); until == nil || !until.Equal(now.Add(launchNotice)) {
+		t.Error("an ended plan falls back to the free launch", until)
+	}
+	if until := launchAccess(traffic.Launch{Active: true, EndsAt: &later}, true, "none", nil, now); until == nil || !until.Equal(later) {
+		t.Error("a planned end date is shown", until)
+	}
+}
