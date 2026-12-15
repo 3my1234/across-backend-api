@@ -5,6 +5,7 @@ import (
 
 	"across/backend/internal/auth"
 	"across/backend/internal/config"
+	"across/backend/internal/traffic"
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -29,6 +30,7 @@ func RequireAuth(cfg config.Config, db *pgxpool.Pool) fiber.Handler {
 			return fiber.NewError(fiber.StatusForbidden, "Your account is paused while our team checks reports from other users. You can still read your chats and contact Support.")
 		}
 		c.Locals("user_id", claims.UserID)
+		traffic.Seen(claims.UserID)
 		return c.Next()
 	}
 }

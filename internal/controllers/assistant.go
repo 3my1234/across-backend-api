@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"across/backend/internal/config"
+	"across/backend/internal/traffic"
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/gofiber/fiber/v2"
@@ -158,12 +159,25 @@ func assistantUserText(input assistantRequest) string {
 	return b.String()
 }
 
+// assistantSystem adds today's free launch after the cached guide, because it changes.
+func assistantSystem(l traffic.Launch) []anthropic.TextBlockParam {
+	blocks := []anthropic.TextBlockParam{{Text: assistantPrompt, CacheControl: anthropic.NewCacheControlEphemeralParam()}}
+	if l.Active {
+		ends := "No end date is set; the team will give at least 30 days' notice before any plan costs money."
+		if l.EndsAt != nil {
+			ends = "It ends on " + l.EndsAt.UTC().Format("2 January 2006") + "."
+		}
+		blocks = append(blocks, anthropic.TextBlockParam{Text: fmt.Sprintf("RIGHT NOW ATL IS IN ITS FREE LAUNCH, which replaces what the guide says about plans. Every approved business can list up to %d products or services with %d photos each, add videos (up to %d seconds each, %d new videos a day, %d live at once) and use Town Hall, all free. Approved drivers go online free, with approved documents and vehicle details. Nobody needs to buy a plan, and buying is paused. %s Never say it is free forever.", l.PostLimit, l.MaxImages, l.VideoSeconds, l.DailyVideos, l.MaxProviderVideos, ends)})
+	}
+	return blocks
+}
+
 func (a *claudeAssistant) Ask(ctx context.Context, input assistantRequest) (assistantReply, error) {
 	resp, err := a.client.Messages.New(ctx, anthropic.MessageNewParams{
 		Model:     anthropic.Model(a.model),
 		MaxTokens: 1500,
 		// The long app guide is the same for everyone: cache it so each question is cheap.
-		System:       []anthropic.TextBlockParam{{Text: assistantPrompt, CacheControl: anthropic.NewCacheControlEphemeralParam()}},
+		System:       assistantSystem(traffic.Now().Launch),
 		Messages:     []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(assistantUserText(input)))},
 		OutputConfig: anthropic.OutputConfigParam{Format: anthropic.JSONOutputFormatParam{Schema: assistantSchema()}},
 	})

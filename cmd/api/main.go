@@ -14,6 +14,7 @@ import (
 	appmiddleware "across/backend/internal/middleware"
 	"across/backend/internal/migrations"
 	"across/backend/internal/routes"
+	"across/backend/internal/traffic"
 	"across/backend/internal/workers"
 
 	"github.com/gofiber/fiber/v2"
@@ -78,6 +79,7 @@ func main() {
 		ExposeHeaders: "ETag, Retry-After",
 		AllowMethods:  "GET,POST,PUT,PATCH,DELETE,OPTIONS",
 	}))
+	app.Use(traffic.CountRequests)
 	app.Use(admission.Handler)
 	app.Use(appmiddleware.DistributedRateLimit(store.Redis, "api", cfg.RateLimitPerMinute, time.Minute))
 	app.Use(appmiddleware.CatalogFreshness(store.PG))
@@ -87,6 +89,8 @@ func main() {
 		Format: "${time} ${status} ${latency} ${method} ${path} request_id=${locals:requestid} error=${error}\n",
 	}))
 	realtimeSnapshot := routes.Register(app, store.PG, store.ReadPG, store.Redis, cfg, metrics.Snapshot)
+
+	go traffic.Run(ctx, store.PG, store.Redis)
 
 	// Backward-compatible single-resource mode. At scale, set this false and
 	// run one or more /app/across-worker services independently.

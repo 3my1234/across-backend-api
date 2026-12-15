@@ -103,6 +103,10 @@ func (p *PlayBillingController) Verify(c *fiber.Ctx) error {
 }
 
 func (p *PlayBillingController) Prepare(c *fiber.Ctx) error {
+	// Only new purchases pause; renewals, restores and payments already made carry on.
+	if err := launchCheckoutBlocked(); err != nil {
+		return err
+	}
 	provider, err := p.owner(c)
 	if err != nil {
 		return err

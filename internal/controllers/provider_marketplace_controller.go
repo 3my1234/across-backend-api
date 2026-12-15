@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"across/backend/internal/config"
+	"across/backend/internal/traffic"
 	"across/backend/internal/services"
 	"across/backend/internal/storage"
 	"across/backend/internal/streamvideo"
@@ -299,7 +300,7 @@ func (m *ProviderMarketplaceController) PresignProviderUpload(c *fiber.Ctx) erro
 			return fiber.NewError(503, "Could not check your plan. Retry.")
 		}
 		if policy.Videos == 0 {
-			return fiber.NewError(403, "Upgrade to Diamond or Gold to upload videos.")
+			return fiber.NewError(403, "Your business needs approval and a plan with videos before you can upload one.")
 		}
 		allowed = mime == "video/mp4"
 	}
@@ -742,7 +743,7 @@ func (m *ProviderMarketplaceController) MyProvider(c *fiber.Ctx) error {
 	if err := m.db.QueryRow(c.Context(), `SELECT COALESCE(to_jsonb(p)->>'transport_role','') FROM provider_organizations p WHERE id=$1::uuid`, id).Scan(&transportRole); err != nil {
 		return fiber.ErrInternalServerError
 	}
-	return providerIdentityJSON(c, m.db, fiber.Map{"transport_role": transportRole, "id": id, "business_name": business, "is_driver": isDriver, "is_flight_seller": isFlightSeller, "provider_type": providerType, "provider_type_other": providerTypeOther, "can_sell_products": products, "can_offer_services": services, "slug": slug, "description": description, "contact_email": email, "contact_phone": phone, "website_url": website, "logo_url": logo, "address_line": address, "city": city, "state": state, "country_code": country, "verification_status": verification, "verification_notes": notes, "is_active": active, "created_at": created, "subscription": fiber.Map{"status": subStatus, "billing_mode": subBillingMode, "billing_provider": subBillingProvider, "current_period_end": periodEnd, "required": required, "launch_access_active": false, "free_plan": true}, "payout_account": payout}, m.s3)
+	return providerIdentityJSON(c, m.db, fiber.Map{"transport_role": transportRole, "id": id, "business_name": business, "is_driver": isDriver, "is_flight_seller": isFlightSeller, "provider_type": providerType, "provider_type_other": providerTypeOther, "can_sell_products": products, "can_offer_services": services, "slug": slug, "description": description, "contact_email": email, "contact_phone": phone, "website_url": website, "logo_url": logo, "address_line": address, "city": city, "state": state, "country_code": country, "verification_status": verification, "verification_notes": notes, "is_active": active, "created_at": created, "subscription": fiber.Map{"status": subStatus, "billing_mode": subBillingMode, "billing_provider": subBillingProvider, "current_period_end": periodEnd, "required": required, "launch_access_active": traffic.Now().Launch.Active, "launch_ends_at": traffic.Now().Launch.EndsAt, "free_plan": true}, "payout_account": payout}, m.s3)
 }
 
 type listingPayload struct {
@@ -1768,6 +1769,9 @@ func (m *ProviderMarketplaceController) ListPlans(c *fiber.Ctx) error {
 }
 
 func (m *ProviderMarketplaceController) SubscriptionCheckout(c *fiber.Ctx) error {
+	if err := launchCheckoutBlocked(); err != nil {
+		return err
+	}
 	userID, _ := c.Locals("user_id").(string)
 	providerID, _, err := m.providerForUser(c.Context(), userID)
 	if err != nil {
@@ -2159,7 +2163,7 @@ func (m *ProviderMarketplaceController) AdminModerateListing(c *fiber.Ctx) error
 }
 
 func (m *ProviderMarketplaceController) AdminProviderSubscriptionAccess(c *fiber.Ctx) error {
-	return c.JSON(fiber.Map{"free_plan": true, "listing_limit": 1, "combined_limit": true, "launch_access_active": false, "source": "permanent_free_tier"})
+	return c.JSON(fiber.Map{"free_plan": true, "listing_limit": 1, "combined_limit": true, "launch_access_active": traffic.Now().Launch.Active, "launch_ends_at": traffic.Now().Launch.EndsAt, "source": "permanent_free_tier"})
 }
 
 func (m *ProviderMarketplaceController) validateActiveProviderPlans(ctx context.Context) error {

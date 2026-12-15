@@ -67,7 +67,7 @@ func (m *ProviderMarketplaceController) StreamVideoUpload(c *fiber.Ctx) error {
 		return c.Status(503).JSON(fiber.Map{"message": "Video uploads are temporarily paused. Your published videos remain available."})
 	}
 	if policy.Videos == 0 {
-		return fiber.NewError(403, "New videos require your current plan to allow video uploads.")
+		return fiber.NewError(403, "Your business needs approval and a plan with videos before you can upload one.")
 	}
 	if payload.UploadLength <= 0 || policy.VideoBytes <= 0 || payload.UploadLength > policy.VideoBytes {
 		return fiber.NewError(422, "This video is larger than your upload allowance. Trim it or record at a lower resolution.")
@@ -115,15 +115,19 @@ func (m *ProviderMarketplaceController) reserveStreamVideo(ctx context.Context, 
 	if _, err = tx.Exec(ctx, `SELECT 1 FROM provider_organizations WHERE id=$1::uuid FOR UPDATE`, provider); err != nil {
 		return fiber.ErrServiceUnavailable
 	}
-	var dailyLimit, pendingLimit, dailyUsed, pendingUsed int
-	err = tx.QueryRow(ctx, `SELECT p.daily_upload_limit,p.pending_upload_limit,
+	var attemptLimit, dailyLimit, pendingLimit, attemptsUsed, dailyUsed, pendingUsed int
+	err = tx.QueryRow(ctx, `SELECT p.daily_upload_limit,COALESCE((provider_current_benefits($1::uuid)->>'daily_video_uploads')::int,p.daily_upload_limit),p.pending_upload_limit,
 		(SELECT count(*) FROM provider_video_uploads WHERE provider_id=$1::uuid AND created_at>=clock_timestamp()-interval '24 hours'),
+		(SELECT count(*) FROM provider_video_uploads WHERE provider_id=$1::uuid AND created_at>=clock_timestamp()-interval '24 hours' AND (state='complete' OR (state<>'failed' AND (expires_at>clock_timestamp() OR lease_until>clock_timestamp())))),
 		(SELECT count(*) FROM provider_video_uploads WHERE provider_id=$1::uuid AND state NOT IN('complete','failed') AND expires_at>clock_timestamp())
-		FROM provider_video_launch_policy p WHERE singleton`, provider).Scan(&dailyLimit, &pendingLimit, &dailyUsed, &pendingUsed)
+		FROM provider_video_launch_policy p WHERE singleton`, provider).Scan(&attemptLimit, &dailyLimit, &pendingLimit, &attemptsUsed, &dailyUsed, &pendingUsed)
 	if err != nil {
 		return fiber.ErrServiceUnavailable
 	}
-	if dailyUsed >= dailyLimit || pendingUsed >= pendingLimit {
+	if dailyUsed >= dailyLimit {
+		return videoDailyLimitError(dailyLimit)
+	}
+	if attemptsUsed >= max(attemptLimit, dailyLimit) || pendingUsed >= pendingLimit {
 		return fiber.NewError(429, "You have reached today's video upload limit, or other videos are still uploading. Finish or cancel those, then retry.")
 	}
 	return tx.Commit(ctx)

@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"fmt"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -22,8 +23,8 @@ func (m *ProviderMarketplaceController) reserveProviderVideo(ctx context.Context
 	var allowed int
 	var paused bool
 	var maxFile, maxStored int64
-	var daily, pending int
-	err = tx.QueryRow(ctx, `SELECT (provider_current_benefits($1::uuid)->>'max_videos')::int,p.uploads_paused,p.max_upload_bytes,p.max_provider_stored_bytes,p.daily_upload_limit,p.pending_upload_limit FROM provider_video_launch_policy p WHERE singleton`, provider).Scan(&allowed, &paused, &maxFile, &maxStored, &daily, &pending)
+	var attempts, daily, pending int
+	err = tx.QueryRow(ctx, `SELECT (b->>'max_videos')::int,p.uploads_paused,p.max_upload_bytes,p.max_provider_stored_bytes,p.daily_upload_limit,COALESCE((b->>'daily_video_uploads')::int,p.daily_upload_limit),p.pending_upload_limit FROM provider_video_launch_policy p,provider_current_benefits($1::uuid) b WHERE singleton`, provider).Scan(&allowed, &paused, &maxFile, &maxStored, &attempts, &daily, &pending)
 	if err != nil {
 		return fiber.NewError(503, "Video limits could not be checked.")
 	}
@@ -31,18 +32,21 @@ func (m *ProviderMarketplaceController) reserveProviderVideo(ctx context.Context
 		return fiber.NewError(503, "Video uploads are temporarily paused.")
 	}
 	if allowed == 0 {
-		return fiber.NewError(403, "New video uploads require Diamond.")
+		return fiber.NewError(403, "Your business needs approval and a plan with videos before you can upload one.")
 	}
 	if size <= 0 || size > min(maxFile, maxPostVideoBytes) {
 		return fiber.NewError(422, "Supply a valid video file_size within your current upload allowance.")
 	}
-	var dailyUsed, pendingUsed int
+	var attemptsUsed, dailyUsed, pendingUsed int
 	var occupied int64
-	err = tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM provider_video_uploads WHERE provider_id=$1::uuid AND created_at>=clock_timestamp()-interval '24 hours'),(SELECT count(*) FROM provider_video_uploads WHERE provider_id=$1::uuid AND state<>'complete' AND (expires_at>clock_timestamp() OR lease_until>clock_timestamp())),COALESCE((SELECT sum(size_bytes) FROM provider_post_video_assets WHERE provider_id=$1::uuid),0)+COALESCE((SELECT sum(size_bytes) FROM provider_video_uploads WHERE provider_id=$1::uuid AND state<>'complete' AND (expires_at>clock_timestamp() OR lease_until>clock_timestamp())),0)`, provider).Scan(&dailyUsed, &pendingUsed, &occupied)
+	err = tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM provider_video_uploads WHERE provider_id=$1::uuid AND created_at>=clock_timestamp()-interval '24 hours'),(SELECT count(*) FROM provider_video_uploads WHERE provider_id=$1::uuid AND created_at>=clock_timestamp()-interval '24 hours' AND (state='complete' OR (state<>'failed' AND (expires_at>clock_timestamp() OR lease_until>clock_timestamp())))),(SELECT count(*) FROM provider_video_uploads WHERE provider_id=$1::uuid AND state<>'complete' AND (expires_at>clock_timestamp() OR lease_until>clock_timestamp())),COALESCE((SELECT sum(size_bytes) FROM provider_post_video_assets WHERE provider_id=$1::uuid),0)+COALESCE((SELECT sum(size_bytes) FROM provider_video_uploads WHERE provider_id=$1::uuid AND state<>'complete' AND (expires_at>clock_timestamp() OR lease_until>clock_timestamp())),0)`, provider).Scan(&attemptsUsed, &dailyUsed, &pendingUsed, &occupied)
 	if err != nil {
 		return fiber.ErrServiceUnavailable
 	}
-	if dailyUsed >= daily || pendingUsed >= pending || occupied+size > maxStored {
+	if dailyUsed >= daily {
+		return videoDailyLimitError(daily)
+	}
+	if attemptsUsed >= max(attempts, daily) || pendingUsed >= pending || occupied+size > maxStored {
 		return fiber.NewError(429, "Your video upload or storage allowance is full. Retry later or remove unused media through support.")
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO provider_video_uploads(key,provider_id,asset_id,size_bytes) VALUES($1,$2::uuid,$3::uuid,$4)`, key, provider, uuid.NewString(), size)
@@ -50,6 +54,13 @@ func (m *ProviderMarketplaceController) reserveProviderVideo(ctx context.Context
 		return fiber.ErrServiceUnavailable
 	}
 	return tx.Commit(ctx)
+}
+
+func videoDailyLimitError(limit int) error {
+	if limit == 1 {
+		return fiber.NewError(429, "You can add 1 video a day. Please add the next one tomorrow.")
+	}
+	return fiber.NewError(429, fmt.Sprintf("You can add %d videos a day. Please add the next one tomorrow.", limit))
 }
 
 type providerVideoTicket struct {

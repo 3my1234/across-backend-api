@@ -19,7 +19,7 @@ func (m *ProviderMarketplaceController) checkPostUpload(ctx context.Context, pro
 		return fiber.NewError(503, "Video uploads are temporarily paused. Your published videos remain available.")
 	}
 	if purpose == "post_video" && policy.Videos == 0 {
-		return fiber.NewError(403, "Gold or Diamond is required to upload videos.")
+		return fiber.NewError(403, "Your business needs approval and a plan with videos before you can upload one.")
 	}
 	if id == "" {
 		return nil
@@ -40,7 +40,7 @@ func (m *ProviderMarketplaceController) checkPostUpload(ctx context.Context, pro
 		return fiber.NewError(503, "This listing's upload allowance could not be checked.")
 	}
 	if images > policy.Images || videos > policy.Videos {
-		return fiber.NewError(409, "This listing keeps its existing media after a downgrade. Remove excess media and save, or upgrade, before uploading more.")
+		return fiber.NewError(409, "This listing keeps its existing media after a downgrade. Remove excess media and save before uploading more.")
 	}
 	return nil
 }

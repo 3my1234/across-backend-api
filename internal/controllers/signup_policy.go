@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"across/backend/internal/traffic"
 	"context"
 	"errors"
 	"github.com/gofiber/fiber/v2"
@@ -15,13 +16,15 @@ func signupAllowedTx(ctx context.Context, tx pgx.Tx, email, name string) (bool, 
 	if err := tx.QueryRow(ctx, `SELECT mode FROM signup_policy WHERE singleton=true FOR SHARE`).Scan(&mode); err != nil {
 		return false, err
 	}
-	if mode == "open" {
+	// When ATL is full, new people wait in line; everyone with an account carries on.
+	full := traffic.Now().QueueActive
+	if mode == "open" && !full {
 		return true, nil
 	}
 	if mode == "closed" {
 		return false, errSignupClosed
 	}
-	if mode == "approved_only" {
+	if mode == "approved_only" || full {
 		var approved bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM launch_waitlist WHERE email=$1 AND approved=true) OR EXISTS(SELECT 1 FROM signup_approved_emails WHERE email=$1)`, email).Scan(&approved); err != nil {
 			return false, err
@@ -30,9 +33,18 @@ func signupAllowedTx(ctx context.Context, tx pgx.Tx, email, name string) (bool, 
 			return true, nil
 		}
 	}
+	if full {
+		// They asked for an account, not for newsletters, so this is not recorded as launch-email consent.
+		if _, err := tx.Exec(ctx, `INSERT INTO launch_waitlist(email,full_name,source,consent_version) SELECT lower($1),left($2,120),'busy_queue','account-queue-v1' WHERE length($1)<=254 ON CONFLICT(email) DO NOTHING`, email, name); err != nil {
+			return false, err
+		}
+	}
 	return false, nil
 }
 func signupWaitlistError() error {
+	if traffic.Now().QueueActive {
+		return fiber.NewError(403, "You're in line. ATL Xpres is very busy right now, so we saved your place. Please try again in a little while with the same email.")
+	}
 	return fiber.NewError(403, "ATL Xpres is opening in waves. Use the email you used on the waitlist, join at https://atlxpres.com/#waitlist, or contact support@atlxpres.com.")
 }
 

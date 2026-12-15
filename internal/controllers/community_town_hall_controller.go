@@ -285,7 +285,7 @@ func paidHallProvider(ctx context.Context, tx pgx.Tx, provider string) error {
 		return err
 	}
 	var paid bool
-	err := tx.QueryRow(ctx, `SELECT verified AND paid_active AND badge_tier IN('bronze','silver','diamond','gold') AND EXISTS(SELECT 1 FROM provider_subscriptions sub WHERE sub.provider_id=$1::uuid AND sub.status='active' AND sub.current_period_end>clock_timestamp() AND (sub.starts_at IS NULL OR sub.starts_at<=clock_timestamp()) AND (to_jsonb(sub)->>'billing_provider'='free_month' OR EXISTS(SELECT 1 FROM provider_subscription_payments pay WHERE pay.subscription_id=sub.id AND pay.amount>0 AND pay.currency_code='NGN'))) FROM provider_public_identity WHERE provider_id=$1::uuid`, provider).Scan(&paid)
+	err := tx.QueryRow(ctx, `SELECT verified AND paid_active FROM provider_public_identity WHERE provider_id=$1::uuid`, provider).Scan(&paid)
 	if err != nil {
 		return err
 	}

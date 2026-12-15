@@ -25,6 +25,8 @@ type providerPostPolicy struct {
 	TownHall           bool   `json:"town_hall"`
 	Visibility         string `json:"visibility"`
 	Combined           bool   `json:"combined_limit"`
+	DailyVideos        int    `json:"daily_video_uploads,omitempty"`
+	FreeLaunch         bool   `json:"free_launch,omitempty"`
 }
 
 func postPolicy(tier string) providerPostPolicy {

@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"across/backend/internal/config"
+	"across/backend/internal/traffic"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -342,8 +343,14 @@ func (d *DiscoveryController) Feed(c *fiber.Ctx) error {
 	digest := sha256.Sum256([]byte(session))
 	sessionHash := hex.EncodeToString(digest[:])
 	overBudget := d.videoBudgetExceeded(ctx, candidates)
+	// The whole app also has a monthly video limit: near it videos wait for a tap,
+	// and once it is reached cards show their cover pictures instead.
+	videos := traffic.Now().VideoMode
 	for i := range candidates {
-		candidates[i].VideoAutoplay = !overBudget[candidates[i].Provider]
+		candidates[i].VideoAutoplay = videos == "auto" && !overBudget[candidates[i].Provider]
+		if videos == "off" {
+			candidates[i].Videos = []string{}
+		}
 	}
 	if viewer {
 		next := ""
