@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"net/http/httptest"
 	"os"
 	"testing"
 )
@@ -127,7 +128,7 @@ func TestPublicPostMediaCurrentTier(t *testing.T) {
 		images := []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}
 		videos := []any{"1", "2", "3", "4", "5", "6"}
 		item := fiber.Map{"image_urls": images, "factory_details": map[string]any{"video_urls": videos}}
-		limitPublicPostMedia(item, tier)
+		limitPublicPostMedia(item, tier, tier != "")
 		expectedImages, expectedVideos := policy.Images, policy.Videos
 		if tier != "" {
 			expectedImages = 9
@@ -139,5 +140,47 @@ func TestPublicPostMediaCurrentTier(t *testing.T) {
 		if len(images) != 9 || len(videos) != 6 {
 			t.Fatal("stored media changed")
 		}
+	}
+}
+
+// Customers must see everything an approved business posted during the free launch,
+// when it is active without a plan badge. The old trim applies again once it ends.
+func TestPublicPostMediaDuringFreeLaunch(t *testing.T) {
+	db := launchTestDB(t)
+	_, provider, _ := tierProvider(t, db, "")
+	app := fiber.New()
+	app.Get("/", func(c *fiber.Ctx) error {
+		c.Locals("public_provider_media", true)
+		return providerIdentityJSON(c, db, fiber.Map{"product": fiber.Map{"provider_id": provider, "image_urls": []string{"1", "2", "3", "4"}, "factory_details": map[string]any{"video_urls": []any{"v"}}}})
+	})
+	seen := func() (int, int) {
+		res, err := app.Test(httptest.NewRequest("GET", "/", nil), 10000)
+		if err != nil || res.StatusCode != 200 {
+			t.Fatal(err, res)
+		}
+		var body struct {
+			Product struct {
+				Images  []string `json:"image_urls"`
+				Details struct {
+					Videos []string `json:"video_urls"`
+				} `json:"factory_details"`
+			} `json:"product"`
+		}
+		if err = json.NewDecoder(res.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		return len(body.Product.Images), len(body.Product.Details.Videos)
+	}
+	free := postPolicy("")
+	if images, videos := seen(); images != free.Images || videos != free.Videos {
+		t.Fatal("launch off must keep the Free view", images, videos)
+	}
+	safetyExec(t, db, `UPDATE launch_program SET enabled=true,starts_at=now()-interval '1 minute'`)
+	if images, videos := seen(); images != 4 || videos != 1 {
+		t.Fatal("customers must see every photo and the video", images, videos)
+	}
+	safetyExec(t, db, `UPDATE launch_program SET enabled=false`)
+	if images, _ := seen(); images != free.Images {
+		t.Fatal("the Free view returns when the launch ends", images)
 	}
 }

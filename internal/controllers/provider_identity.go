@@ -90,7 +90,7 @@ func providerIdentityJSON(c *fiber.Ctx, db *pgxpool.Pool, payload fiber.Map, ass
 		identity := fiber.Map{"id": id, "name": name, "avatar_url": avatar, "banner_url": banner, "verified": verified, "paid_active": paid, "tier": tier, "label": label, "listing_limit": limit, "combined_limit": true}
 		for _, target := range targets[id] {
 			if c.Locals("public_provider_media") == true {
-				limitPublicPostMedia(target, tier)
+				limitPublicPostMedia(target, tier, paid)
 			}
 			target["provider_identity"] = identity
 			target["provider_name"] = name
@@ -144,10 +144,11 @@ func providerCapacityError(err error) error {
 }
 
 // Preserve paid media; apply the existing Free presentation policy after expiry.
-func limitPublicPostMedia(item fiber.Map, tier string) {
+// paid is also true, without a tier, for every approved business during the free launch.
+func limitPublicPostMedia(item fiber.Map, tier string, paid bool) {
 	policy := postPolicy(tier)
 	// Paid downgrades retain existing public media; expiry retains the Free policy.
-	if tier != "" {
+	if tier != "" || paid {
 		return
 	}
 	trim := func(value any, max int) any {
