@@ -94,6 +94,11 @@ func (m *ProviderMarketplaceController) videoStatus(c *fiber.Ctx, provider, key 
 			return fiber.ErrServiceUnavailable
 		}
 	}
+	if strings.HasPrefix(key, r2KeyPrefix) {
+		if err := m.refreshR2Upload(c.UserContext(), provider, key); err != nil {
+			return fiber.ErrServiceUnavailable
+		}
+	}
 	var state, errorCode string
 	var url, thumbnail *string
 	var duration *float64
@@ -187,6 +192,9 @@ func RunVideoMediaJob(parent context.Context, db *pgxpool.Pool, cfg config.Confi
 	defer cancel()
 	if client == nil {
 		client = &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
+	if strings.HasPrefix(job.key, r2KeyPrefix) {
+		return runR2VideoJob(ctx, db, cfg, client, job, &phase)
 	}
 	m := &ProviderMarketplaceController{db: db, cfg: cfg, s3: storage.NewS3(cfg)}
 	policy, err := m.postPolicy(ctx, job.provider)
@@ -286,7 +294,7 @@ func RunVideoMediaJob(parent context.Context, db *pgxpool.Pool, cfg config.Confi
 	if tag.RowsAffected() != 1 {
 		return errors.New("stale media claim")
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO provider_post_video_assets(url,provider_id,duration_seconds,size_bytes) VALUES($1,$2::uuid,$3,$4)`, public, job.provider, duration, info.Size()); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO provider_post_video_assets(url,provider_id,duration_seconds,size_bytes,thumbnail_url) VALUES($1,$2::uuid,$3,$4,NULLIF($5,''))`, public, job.provider, duration, info.Size(), httpsOnly(thumbnail)); err != nil {
 		return err
 	}
 	if err = tx.Commit(ctx); err != nil {

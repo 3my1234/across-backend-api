@@ -220,9 +220,18 @@ func runMediaLoop(ctx context.Context, db *pgxpool.Pool, cfg config.Config) {
 	defer ticker.Stop()
 	var lastStreamCleanup time.Time
 	for {
-		// Stream storage is prepaid by the minute: release abandoned/unattached videos.
-		if cfg.StreamVideoEnabled && time.Since(lastStreamCleanup) >= 10*time.Minute {
+		// Note which videos no listing uses, and release abandoned uploads. Unused
+		// finished videos are deleted only once a super admin turns that on.
+		if (cfg.StreamVideoEnabled || cfg.R2Configured()) && time.Since(lastStreamCleanup) >= 10*time.Minute {
 			lastStreamCleanup = time.Now()
+			if err := controllers.RunUnusedVideoMark(ctx, db); err != nil {
+				log.Printf("unused video check failed; retry next cycle")
+			}
+			if released, err := controllers.RunR2VideoCleanup(ctx, db, cfg, nil); err != nil {
+				log.Printf("r2 video cleanup failed; retry next cycle")
+			} else if released > 0 {
+				log.Printf("r2 video cleanup: released %d videos", released)
+			}
 			if deleted, err := controllers.RunStreamVideoCleanup(ctx, db, cfg, nil); err != nil {
 				log.Printf("stream video cleanup failed; retry next cycle")
 			} else if deleted > 0 {

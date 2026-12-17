@@ -234,9 +234,34 @@ func TestStreamVideoCleanupReleasesOnlyUnusedVideos(t *testing.T) {
 	if _, err := m.db.Exec(ctx, `UPDATE provider_video_uploads SET created_at=clock_timestamp()-interval '8 days',expires_at=clock_timestamp()-interval '2 hours' WHERE processing_mode='stream'`); err != nil {
 		t.Fatal(err)
 	}
+	// By default only the upload that never arrived is removed; finished unused videos
+	// are reported and kept until a super admin turns deletion on.
 	deleted, err := RunStreamVideoCleanup(ctx, m.db, m.cfg, m.stream)
-	if err != nil || deleted != 2 {
+	if err != nil || deleted != 1 {
 		t.Fatal("cleanup", err, deleted, fake.deletes)
+	}
+	if err = RunUnusedVideoMark(ctx, m.db); err != nil {
+		t.Fatal(err)
+	}
+	var marked []string
+	rows, _ := m.db.Query(ctx, `SELECT key FROM provider_video_uploads WHERE unused_since IS NOT NULL`)
+	for rows.Next() {
+		var key string
+		_ = rows.Scan(&key)
+		marked = append(marked, key)
+	}
+	rows.Close()
+	if len(marked) != 1 || marked[0] != keys[1] {
+		t.Fatal("only the finished video no listing uses is marked unused", marked)
+	}
+	if again, _ := RunStreamVideoCleanup(ctx, m.db, m.cfg, m.stream); again != 0 {
+		t.Fatal("deletion is off: nothing more may be deleted", again)
+	}
+	if _, err = m.db.Exec(ctx, `UPDATE provider_video_launch_policy SET unused_video_delete=true; UPDATE provider_video_uploads SET unused_since=clock_timestamp()-interval '31 days' WHERE unused_since IS NOT NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if more, err := RunStreamVideoCleanup(ctx, m.db, m.cfg, m.stream); err != nil || more != 1 {
+		t.Fatal("unused for 30 days with deletion on", err, more, fake.deletes)
 	}
 	for _, d := range fake.deletes {
 		if d == uid(keys[0]) {

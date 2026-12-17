@@ -51,9 +51,15 @@ type Config struct {
 	StreamVideoEnabled      bool
 	// FlightsOpen turns on flight search, flight menus and flight sellers. Off until
 	// the flight approval is complete; the app shows "Coming soon" meanwhile.
-	FlightsOpen               bool
-	CloudflareAccountID       string
-	CloudflareStreamToken     string
+	FlightsOpen           bool
+	CloudflareAccountID   string
+	CloudflareStreamToken string
+	// Cloudflare R2: a private bucket for phone uploads and a public one for finished videos.
+	R2AccessKeyID             string
+	R2SecretAccessKey         string
+	R2UploadBucket            string
+	R2VideoBucket             string
+	R2VideoPublicBase         string
 	AsyncMessageNotifications bool
 	RunInlineWorkers          bool
 	RunMigrations             bool
@@ -167,6 +173,11 @@ func Load() Config {
 		FlightsOpen:                   envBool("FLIGHTS_OPEN", false),
 		CloudflareAccountID:           env("CLOUDFLARE_ACCOUNT_ID", ""),
 		CloudflareStreamToken:         env("CLOUDFLARE_STREAM_API_TOKEN", ""),
+		R2AccessKeyID:                 env("R2_ACCESS_KEY_ID", ""),
+		R2SecretAccessKey:             env("R2_SECRET_ACCESS_KEY", ""),
+		R2UploadBucket:                env("R2_UPLOAD_BUCKET", ""),
+		R2VideoBucket:                 env("R2_VIDEO_BUCKET", ""),
+		R2VideoPublicBase:             env("R2_VIDEO_PUBLIC_BASE", ""),
 		AsyncMessageNotifications:     envBool("ASYNC_MESSAGE_NOTIFICATIONS", false),
 		RunInlineWorkers:              envBool("RUN_INLINE_WORKERS", true),
 		RunMigrations:                 envBool("RUN_MIGRATIONS", true),
@@ -318,4 +329,9 @@ func (c Config) ProviderAppURL() string {
 		base = defaultAPIBaseURL
 	}
 	return base + "/open/provider"
+}
+
+// R2Configured reports whether every R2 setting is present. Without it all videos stay on Stream.
+func (c Config) R2Configured() bool {
+	return c.CloudflareAccountID != "" && c.R2AccessKeyID != "" && c.R2SecretAccessKey != "" && c.R2UploadBucket != "" && c.R2VideoBucket != "" && c.R2VideoPublicBase != ""
 }

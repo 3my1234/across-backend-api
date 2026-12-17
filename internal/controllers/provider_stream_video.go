@@ -25,7 +25,6 @@ import (
 const (
 	streamUploadWindow   = 4 * time.Hour
 	streamStatusInterval = 3 * time.Second
-	streamOrphanAge      = 7 * 24 * time.Hour
 	streamVideoHeader    = "X-Video-Upload-Mode"
 )
 
@@ -39,7 +38,7 @@ func newStreamClient(cfg config.Config) *streamvideo.Client {
 // streamRequested reports whether this client can upload through Stream. Older
 // app builds keep the S3/FFmpeg route and its 180-second limit.
 func (m *ProviderMarketplaceController) streamRequested(c *fiber.Ctx) bool {
-	return m.stream != nil && strings.EqualFold(c.Get(streamVideoHeader), "stream")
+	return (m.stream != nil || m.cfg.R2Configured()) && strings.EqualFold(c.Get(streamVideoHeader), "stream")
 }
 
 func (m *ProviderMarketplaceController) StreamVideoUpload(c *fiber.Ctx) error {
@@ -48,15 +47,17 @@ func (m *ProviderMarketplaceController) StreamVideoUpload(c *fiber.Ctx) error {
 	if err != nil {
 		return fiber.ErrForbidden
 	}
-	if m.stream == nil {
-		return fiber.NewError(404, "Direct video upload is not enabled. Update the app or try again later.")
-	}
 	var payload struct {
-		UploadLength int64  `json:"upload_length"`
-		Filename     string `json:"filename"`
+		UploadLength  int64    `json:"upload_length"`
+		Filename      string   `json:"filename"`
+		UploadMethods []string `json:"upload_methods"`
 	}
 	if c.BodyParser(&payload) != nil {
 		return fiber.ErrBadRequest
+	}
+	r2 := useR2(c.UserContext(), m.db, m.cfg, user, payload.UploadMethods)
+	if m.stream == nil && !r2 {
+		return fiber.NewError(404, "Direct video upload is not enabled. Update the app or try again later.")
 	}
 	policy, err := m.postPolicy(c.UserContext(), provider)
 	if err != nil {
@@ -74,6 +75,9 @@ func (m *ProviderMarketplaceController) StreamVideoUpload(c *fiber.Ctx) error {
 	}
 	if err = m.reserveStreamVideo(c.UserContext(), provider); err != nil {
 		return err
+	}
+	if r2 {
+		return m.r2VideoUpload(c, provider, payload.UploadLength, policy.VideoSeconds)
 	}
 	usage, err := m.stream.StorageUsage(c.UserContext())
 	if err != nil {
@@ -199,7 +203,7 @@ func (m *ProviderMarketplaceController) refreshStreamVideo(ctx context.Context, 
 		return err
 	}
 	if tag.RowsAffected() == 1 {
-		if _, err = tx.Exec(ctx, `INSERT INTO provider_post_video_assets(url,provider_id,duration_seconds,size_bytes,stream_uid) VALUES($1,$2::uuid,$3,$4,$5) ON CONFLICT (url) DO NOTHING`, video.HLS, provider, duration, size, row.uid); err != nil {
+		if _, err = tx.Exec(ctx, `INSERT INTO provider_post_video_assets(url,provider_id,duration_seconds,size_bytes,stream_uid,thumbnail_url) VALUES($1,$2::uuid,$3,$4,$5,NULLIF($6,'')) ON CONFLICT (url) DO NOTHING`, video.HLS, provider, duration, size, row.uid, httpsOnly(video.Thumbnail)); err != nil {
 			return err
 		}
 	}
@@ -231,10 +235,10 @@ func streamFailureMessage(code string, maxSeconds int) string {
 
 // refreshRecentStreamVideos keeps "Check uploaded videos" current without a webhook.
 func (m *ProviderMarketplaceController) refreshRecentStreamVideos(ctx context.Context, provider string) {
-	if m.stream == nil {
+	if m.stream == nil && !m.cfg.R2Configured() {
 		return
 	}
-	rows, err := m.db.Query(ctx, `SELECT key FROM provider_video_uploads WHERE provider_id=$1::uuid AND processing_mode='stream' AND state NOT IN('complete','failed') AND created_at>=clock_timestamp()-interval '7 days' ORDER BY created_at DESC LIMIT 3`, provider)
+	rows, err := m.db.Query(ctx, `SELECT key FROM provider_video_uploads WHERE provider_id=$1::uuid AND (processing_mode='stream' OR (key LIKE 'r2/%' AND state='pending')) AND state NOT IN('complete','failed') AND created_at>=clock_timestamp()-interval '7 days' ORDER BY created_at DESC LIMIT 3`, provider)
 	if err != nil {
 		return
 	}
@@ -247,13 +251,17 @@ func (m *ProviderMarketplaceController) refreshRecentStreamVideos(ctx context.Co
 	}
 	rows.Close()
 	for _, key := range keys {
-		_ = m.refreshStreamVideo(ctx, provider, key)
+		if strings.HasPrefix(key, r2KeyPrefix) {
+			_ = m.refreshR2Upload(ctx, provider, key)
+		} else {
+			_ = m.refreshStreamVideo(ctx, provider, key)
+		}
 	}
 }
 
-// RunStreamVideoCleanup deletes Stream videos that never finished uploading or
-// were never attached to any product or service (including archived ones), so
-// the prepaid Stream storage is spent only on videos customers can see.
+// RunStreamVideoCleanup deletes Stream videos that never finished uploading. Finished
+// videos that no product or service uses (archived ones count as used) are deleted
+// only when a super admin has turned deletion on, after the unused-days setting.
 // Runs in the dedicated media worker.
 func RunStreamVideoCleanup(ctx context.Context, db *pgxpool.Pool, cfg config.Config, client *streamvideo.Client) (int, error) {
 	if client == nil {
@@ -262,13 +270,11 @@ func RunStreamVideoCleanup(ctx context.Context, db *pgxpool.Pool, cfg config.Con
 	if client == nil {
 		return 0, nil
 	}
-	rows, err := db.Query(ctx, `SELECT u.key,u.stream_uid FROM provider_video_uploads u
-		WHERE u.processing_mode='stream' AND u.stream_deleted_at IS NULL AND (
+	rows, err := db.Query(ctx, `SELECT u.key,u.stream_uid FROM provider_video_uploads u CROSS JOIN provider_video_launch_policy pol
+		WHERE pol.singleton AND u.processing_mode='stream' AND u.stream_deleted_at IS NULL AND (
 		 (u.state<>'complete' AND u.expires_at<clock_timestamp()-interval '1 hour')
-		 OR (u.state='complete' AND u.created_at<clock_timestamp()-$1::interval
-		     AND NOT EXISTS(SELECT 1 FROM products p WHERE p.provider_id=u.provider_id AND COALESCE(to_jsonb(p)#>'{factory_details,video_urls}','[]'::jsonb) @> jsonb_build_array(u.url))
-		     AND NOT EXISTS(SELECT 1 FROM provider_listings l WHERE l.provider_id=u.provider_id AND COALESCE(to_jsonb(l)#>'{attributes,video_urls}','[]'::jsonb) @> jsonb_build_array(u.url))))
-		ORDER BY u.created_at LIMIT 50`, streamOrphanAge.String())
+		 OR (`+unusedVideoDue+`))
+		ORDER BY u.created_at LIMIT 50`)
 	if err != nil {
 		return 0, err
 	}

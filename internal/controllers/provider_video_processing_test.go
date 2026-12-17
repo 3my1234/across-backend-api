@@ -23,7 +23,7 @@ import (
 func durableVideoDB(t *testing.T, later ...string) *pgxpool.Pool {
 	t.Helper()
 	db := tierEntitlementDB(t, nil)
-	for _, name := range append([]string{"111_launch_video_allowances.sql", "112_durable_video_processing.sql", "128_cloudflare_stream_videos.sql"}, later...) {
+	for _, name := range append(append([]string{"111_launch_video_allowances.sql", "112_durable_video_processing.sql", "128_cloudflare_stream_videos.sql"}, later...), "150_video_storage_switch.sql") {
 		raw, err := os.ReadFile("../../migrations/" + name)
 		if err != nil {
 			t.Fatal(err)

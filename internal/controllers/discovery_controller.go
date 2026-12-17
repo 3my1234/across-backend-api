@@ -34,32 +34,68 @@ func NewDiscoveryController(db *pgxpool.Pool, cfg config.Config) *DiscoveryContr
 }
 
 type discoveryItem struct {
-	CompareAtPrice float64   `json:"compare_at_price"`
-	PriceMode      string    `json:"price_mode"`
-	Kind           string    `json:"kind"`
-	ID             string    `json:"id"`
-	Provider       string    `json:"provider_id"`
-	Title          string    `json:"title"`
-	Category       []string  `json:"categories"`
-	City           string    `json:"city"`
-	Images         []string  `json:"image_urls"`
-	Videos         []string  `json:"video_urls"`
-	Price          *float64  `json:"price"`
-	Currency       string    `json:"currency"`
-	Paid           bool      `json:"-"`
-	Tier           string    `json:"-"`
-	Priority       int       `json:"-"`
-	Promote        bool      `json:"-"`
-	Created        time.Time `json:"-"`
-	Placement      string    `json:"placement"`
-	Label          string    `json:"label,omitempty"`
-	Receipt        string    `json:"receipt"`
-	Score          int       `json:"-"`
+	CompareAtPrice float64  `json:"compare_at_price"`
+	PriceMode      string   `json:"price_mode"`
+	Kind           string   `json:"kind"`
+	ID             string   `json:"id"`
+	Provider       string   `json:"provider_id"`
+	Title          string   `json:"title"`
+	Category       []string `json:"categories"`
+	City           string   `json:"city"`
+	Images         []string `json:"image_urls"`
+	Videos         []string `json:"video_urls"`
+	// Posters are cover pictures in the same order as Videos ("" when unknown).
+	Posters   []string  `json:"video_posters,omitempty"`
+	Price     *float64  `json:"price"`
+	Currency  string    `json:"currency"`
+	Paid      bool      `json:"-"`
+	Tier      string    `json:"-"`
+	Priority  int       `json:"-"`
+	Promote   bool      `json:"-"`
+	Created   time.Time `json:"-"`
+	Placement string    `json:"placement"`
+	Label     string    `json:"label,omitempty"`
+	Receipt   string    `json:"receipt"`
+	Score     int       `json:"-"`
 	// VideoAutoplay is false once the provider's monthly watch allowance is used;
 	// the app then shows the cover and plays only when tapped.
 	VideoAutoplay bool `json:"video_autoplay"`
 	// Stats are added to full-screen adverts only.
 	Stats *advertStats `json:"stats,omitempty"`
+}
+
+// addVideoPosters gives each advert the cover pictures of its videos, so the app needs
+// no knowledge of where a video is kept. One indexed lookup for the whole page.
+func (d *DiscoveryController) addVideoPosters(ctx context.Context, items []discoveryItem) {
+	var urls []string
+	for _, item := range items {
+		urls = append(urls, item.Videos...)
+	}
+	if len(urls) == 0 {
+		return
+	}
+	rows, err := d.db.Query(ctx, `SELECT url,thumbnail_url FROM provider_post_video_assets WHERE url=ANY($1) AND thumbnail_url IS NOT NULL`, urls)
+	if err != nil {
+		return
+	}
+	posters := map[string]string{}
+	for rows.Next() {
+		var link, poster string
+		if rows.Scan(&link, &poster) == nil {
+			posters[link] = poster
+		}
+	}
+	rows.Close()
+	for i := range items {
+		list, found := make([]string, len(items[i].Videos)), false
+		for j, video := range items[i].Videos {
+			list[j] = posters[video]
+			found = found || list[j] != ""
+		}
+		if found {
+			items[i].Posters = list
+		}
+	}
 }
 
 func publicDiscoveryVideos(urls []string) []string {
@@ -352,6 +388,7 @@ func (d *DiscoveryController) Feed(c *fiber.Ctx) error {
 			candidates[i].Videos = []string{}
 		}
 	}
+	d.addVideoPosters(ctx, candidates)
 	if viewer {
 		next := ""
 		if len(candidates) > 24 {

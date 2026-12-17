@@ -42,6 +42,11 @@ func (c Config) Validate(role string) error {
 	if c.StreamVideoEnabled && (!regexp.MustCompile(`^[a-f0-9]{32}$`).MatchString(c.CloudflareAccountID) || len(c.CloudflareStreamToken) < 20) {
 		add("CLOUDFLARE_STREAM_ENABLED requires CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_STREAM_API_TOKEN")
 	}
+	if r2 := []string{c.R2AccessKeyID, c.R2SecretAccessKey, c.R2UploadBucket, c.R2VideoBucket, c.R2VideoPublicBase}; strings.Join(r2, "") != "" {
+		if !c.R2Configured() || !regexp.MustCompile(`^[a-f0-9]{32}$`).MatchString(c.CloudflareAccountID) || !strings.HasPrefix(c.R2VideoPublicBase, "https://") || c.R2UploadBucket == c.R2VideoBucket {
+			add("R2 needs CLOUDFLARE_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, two different buckets (R2_UPLOAD_BUCKET, R2_VIDEO_BUCKET) and an https R2_VIDEO_PUBLIC_BASE")
+		}
+	}
 	if role == "api" && (c.AsyncVideoProcessing || c.AsyncImageProcessing) && c.RunInlineWorkers {
 		add("ASYNC_VIDEO_PROCESSING requires a separate media worker")
 	}

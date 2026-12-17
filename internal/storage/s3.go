@@ -1,11 +1,14 @@
 package storage
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"path"
@@ -16,6 +19,9 @@ import (
 	"across/backend/internal/config"
 )
 
+// signingNow is the clock used to sign links; tests freeze it.
+var signingNow = time.Now
+
 type S3 struct {
 	region    string
 	accessKey string
@@ -23,6 +29,9 @@ type S3 struct {
 	bucket    string
 	cdnBase   string
 	publicURL string
+	// host and pathStyle are set only for Cloudflare R2; Amazon keeps its usual address.
+	host      string
+	pathStyle bool
 }
 
 func NewS3(cfg config.Config) *S3 {
@@ -34,6 +43,28 @@ func NewS3(cfg config.Config) *S3 {
 		cdnBase:   strings.TrimRight(cfg.AssetsCDNBase, "/"),
 		publicURL: strings.TrimRight(cfg.PublicBaseURL, "/"),
 	}
+}
+
+// NewR2 talks to one Cloudflare R2 bucket through R2's Amazon-compatible address.
+// publicBase is the web address that serves the bucket (empty for a private bucket).
+func NewR2(cfg config.Config, bucket, publicBase string) *S3 {
+	return &S3{
+		region:    "auto",
+		accessKey: cfg.R2AccessKeyID,
+		secretKey: cfg.R2SecretAccessKey,
+		bucket:    bucket,
+		cdnBase:   strings.TrimRight(publicBase, "/"),
+		host:      cfg.CloudflareAccountID + ".r2.cloudflarestorage.com",
+		pathStyle: true,
+	}
+}
+
+// endpoint is the signed address of one object (or of the bucket when key is empty).
+func (s *S3) endpoint(key string) *url.URL {
+	if s.pathStyle {
+		return &url.URL{Scheme: "https", Host: s.host, Path: "/" + s.bucket + "/" + encodeKeyPath(key)}
+	}
+	return &url.URL{Scheme: "https", Host: fmt.Sprintf("%s.s3.%s.amazonaws.com", s.bucket, s.region), Path: "/" + encodeKeyPath(key)}
 }
 
 func (s *S3) Region() string     { return s.region }
@@ -57,40 +88,49 @@ func (s *S3) PresignPutSized(key, contentType string, expires time.Duration, siz
 	}
 	return s.presignPut(key, contentType, expires, size)
 }
+// PresignPutSizedAnyType binds the exact length but not the file type, for phones
+// that send their own type (video/mp4 or video/quicktime).
+func (s *S3) PresignPutSizedAnyType(key string, expires time.Duration, size int64) (string, error) {
+	if size <= 0 {
+		return "", errors.New("positive upload size required")
+	}
+	return s.presignPut(key, "", expires, size)
+}
 func (s *S3) presignPut(key, contentType string, expires time.Duration, size int64) (string, error) {
 	if !s.Configured() {
 		return "", errors.New("s3 is not configured")
 	}
+	typed := contentType != "" || size <= 0
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
 	if expires <= 0 {
 		expires = 15 * time.Minute
 	}
-	now := time.Now().UTC()
+	now := signingNow().UTC()
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
 	credentialScope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, s.region)
 	credential := fmt.Sprintf("%s/%s", s.accessKey, credentialScope)
 
-	u := &url.URL{
-		Scheme: "https",
-		Host:   fmt.Sprintf("%s.s3.%s.amazonaws.com", s.bucket, s.region),
-		Path:   "/" + encodeKeyPath(key),
-	}
+	u := s.endpoint(key)
 	q := u.Query()
 	q.Set("X-Amz-Algorithm", "AWS4-HMAC-SHA256")
 	q.Set("X-Amz-Credential", credential)
 	q.Set("X-Amz-Date", amzDate)
 	q.Set("X-Amz-Expires", fmt.Sprintf("%d", int(expires.Seconds())))
-	signedHeaders := "content-type;host"
+	signedHeaders := "host"
+	canonicalHeaders := fmt.Sprintf("host:%s\n", u.Host)
+	if typed {
+		signedHeaders = "content-type;host"
+		canonicalHeaders = fmt.Sprintf("content-type:%s\nhost:%s\n", contentType, u.Host)
+	}
 	if size > 0 {
 		signedHeaders = "content-length;" + signedHeaders
 	}
 	q.Set("X-Amz-SignedHeaders", signedHeaders)
 	u.RawQuery = canonicalQuery(q)
 
-	canonicalHeaders := fmt.Sprintf("content-type:%s\nhost:%s\n", contentType, u.Host)
 	if size > 0 {
 		canonicalHeaders = fmt.Sprintf("content-length:%d\n", size) + canonicalHeaders
 	}
@@ -129,7 +169,7 @@ func (s *S3) ObjectGetURLAt(key string, signedAt time.Time, expires time.Duratio
 	return s.objectReadURLAt(key, expires, http.MethodGet, signedAt)
 }
 func (s *S3) objectReadURL(key string, expires time.Duration, method string) (string, error) {
-	return s.objectReadURLAt(key, expires, method, time.Now())
+	return s.objectReadURLAt(key, expires, method, signingNow())
 }
 func (s *S3) objectReadURLAt(key string, expires time.Duration, method string, signedAt time.Time) (string, error) {
 	if !s.Configured() {
@@ -143,7 +183,7 @@ func (s *S3) objectReadURLAt(key string, expires time.Duration, method string, s
 	dateStamp := now.Format("20060102")
 	credentialScope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, s.region)
 	credential := fmt.Sprintf("%s/%s", s.accessKey, credentialScope)
-	u := &url.URL{Scheme: "https", Host: fmt.Sprintf("%s.s3.%s.amazonaws.com", s.bucket, s.region), Path: "/" + encodeKeyPath(key)}
+	u := s.endpoint(key)
 	q := u.Query()
 	q.Set("X-Amz-Algorithm", "AWS4-HMAC-SHA256")
 	q.Set("X-Amz-Credential", credential)
@@ -188,16 +228,12 @@ func (s *S3) DeleteObject(key string) error {
 	if key == "" {
 		return nil
 	}
-	now := time.Now().UTC()
+	now := signingNow().UTC()
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
 	credentialScope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, s.region)
 	credential := fmt.Sprintf("%s/%s", s.accessKey, credentialScope)
-	u := &url.URL{
-		Scheme: "https",
-		Host:   fmt.Sprintf("%s.s3.%s.amazonaws.com", s.bucket, s.region),
-		Path:   "/" + encodeKeyPath(key),
-	}
+	u := s.endpoint(key)
 	q := u.Query()
 	q.Set("X-Amz-Algorithm", "AWS4-HMAC-SHA256")
 	q.Set("X-Amz-Credential", credential)
@@ -341,4 +377,102 @@ func (s *S3) VideoObjectURL(key string) (string, error) {
 		return "", errors.New("PUBLIC_BASE_URL is required for video links")
 	}
 	return s.publicURL + "/api/v1/public/videos/view/" + encodeKeyPath(key), nil
+}
+
+// ListKeys returns up to 1,000 object names under prefix (one video is about 50).
+// listURL is the signed address listing up to 1,000 names under prefix.
+func (s *S3) listURL(prefix string) (string, error) {
+	if !s.Configured() {
+		return "", errors.New("s3 is not configured")
+	}
+	if strings.Trim(prefix, "/") == "" {
+		return "", errors.New("refusing to list a whole bucket")
+	}
+	now := signingNow().UTC()
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
+	credentialScope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, s.region)
+	u := s.endpoint("")
+	if !s.pathStyle {
+		u.Path = "/"
+	} else {
+		u.Path = "/" + s.bucket
+	}
+	q := url.Values{}
+	q.Set("list-type", "2")
+	q.Set("prefix", prefix)
+	q.Set("max-keys", "1000")
+	q.Set("X-Amz-Algorithm", "AWS4-HMAC-SHA256")
+	q.Set("X-Amz-Credential", s.accessKey+"/"+credentialScope)
+	q.Set("X-Amz-Date", amzDate)
+	q.Set("X-Amz-Expires", "60")
+	q.Set("X-Amz-SignedHeaders", "host")
+	u.RawQuery = canonicalQuery(q)
+	canonicalRequest := strings.Join([]string{http.MethodGet, u.EscapedPath(), u.RawQuery, "host:" + u.Host + "\n", "host", "UNSIGNED-PAYLOAD"}, "\n")
+	stringToSign := strings.Join([]string{"AWS4-HMAC-SHA256", amzDate, credentialScope, hexSHA256(canonicalRequest)}, "\n")
+	q.Set("X-Amz-Signature", hex.EncodeToString(hmacSHA256(signingKey(s.secretKey, dateStamp, s.region, "s3"), stringToSign)))
+	u.RawQuery = canonicalQuery(q)
+	return u.String(), nil
+}
+
+func (s *S3) ListKeys(ctx context.Context, client *http.Client, prefix string) ([]string, error) {
+	target, err := s.listURL(prefix)
+	if err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 200 {
+		return nil, fmt.Errorf("list failed: %s", response.Status)
+	}
+	var listing struct {
+		Contents []struct {
+			Key string `xml:"Key"`
+		} `xml:"Contents"`
+	}
+	if err = xml.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&listing); err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(listing.Contents))
+	for _, item := range listing.Contents {
+		if strings.HasPrefix(item.Key, prefix) {
+			keys = append(keys, item.Key)
+		}
+	}
+	return keys, nil
+}
+
+// DeletePrefix removes every object of one video folder. A folder name must end in
+// "/" so one video can never take another video's files with it.
+func (s *S3) DeletePrefix(ctx context.Context, client *http.Client, prefix string) error {
+	if !strings.HasSuffix(prefix, "/") || strings.Count(strings.Trim(prefix, "/"), "/") < 2 {
+		return errors.New("refusing to delete a short prefix")
+	}
+	keys, err := s.ListKeys(ctx, client, prefix)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		target, err := s.ObjectDeleteURL(key, time.Minute)
+		if err != nil {
+			return err
+		}
+		request, _ := http.NewRequestWithContext(ctx, http.MethodDelete, target, nil)
+		response, err := client.Do(request)
+		if err != nil {
+			return err
+		}
+		response.Body.Close()
+		if response.StatusCode >= 300 && response.StatusCode != 404 {
+			return fmt.Errorf("delete failed: %s", response.Status)
+		}
+	}
+	return nil
 }
