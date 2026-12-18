@@ -159,6 +159,9 @@ func (nc *NotificationsController) RegisterPushToken(c *fiber.Ctx) error {
 	`, userID, req.Token, req.Platform, soundEnabled, req.NotificationChannel, req.ExpoProjectID).Scan(&tokenID); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "push registration failed")
 	}
+	if err := retireStalePushTokens(c.Context(), tx, userID, tokenID, req.Platform, req.ExpoProjectID); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "push registration failed")
+	}
 	// Backfill only recent unread notifications. This covers the race between
 	// authentication and token registration without replaying old history.
 	if _, err := tx.Exec(c.Context(), `
