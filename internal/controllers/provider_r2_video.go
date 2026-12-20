@@ -39,12 +39,14 @@ const (
 	r2VideoFolder   = "v/"
 )
 
-// r2Rungs are the sizes made for each video, by the short side of the picture.
+// r2Rungs are the sizes made for each video, by the short side of the picture. A size is
+// made only when the original is at least that sharp (360p always), so 1080p appears only
+// for 1080p-or-better uploads. Players pick the size their connection can carry.
 var r2Rungs = []struct {
 	short   int
 	maxrate string
 	bufsize string
-}{{360, "700k", "1400k"}, {540, "1300k", "2600k"}, {720, "2100k", "4200k"}}
+}{{360, "700k", "1400k"}, {540, "1300k", "2600k"}, {720, "2100k", "4200k"}, {1080, "4000k", "8000k"}}
 
 func r2Clients(cfg config.Config) (upload, video *storage.S3) {
 	if !cfg.R2Configured() {

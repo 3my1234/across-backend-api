@@ -13,7 +13,7 @@ import (
 )
 
 func TestR2RungsFollowTheOriginalSize(t *testing.T) {
-	cases := map[int][]int{200: {0}, 360: {0}, 500: {0}, 540: {0, 1}, 719: {0, 1}, 720: {0, 1, 2}, 1080: {0, 1, 2}}
+	cases := map[int][]int{200: {0}, 360: {0}, 500: {0}, 540: {0, 1}, 719: {0, 1}, 720: {0, 1, 2}, 1079: {0, 1, 2}, 1080: {0, 1, 2, 3}, 2160: {0, 1, 2, 3}}
 	for short, want := range cases {
 		if got := r2RungsFor(short); !reflect.DeepEqual(got, want) {
 			t.Errorf("short side %d: got %v want %v", short, got, want)
@@ -104,11 +104,11 @@ func TestR2ConverterMakesSizesLogoPosterAndRefusesLongVideos(t *testing.T) {
 		folders                []string
 		long                   bool
 	}{
-		{"portrait.mp4", 1080, 1920, 20, true, 0, []string{"360p", "540p", "720p"}, false},
+		{"portrait.mp4", 1080, 1920, 20, true, 0, []string{"360p", "540p", "720p", "1080p"}, false},
 		{"landscape.mp4", 1280, 720, 12, false, 0, []string{"360p", "540p", "720p"}, false},
 		{"tiny.mp4", 320, 240, 6, true, 0, []string{"360p"}, false},
 		{"mid.mp4", 960, 600, 6, true, 0, []string{"360p", "540p"}, false},
-		{"phone.mp4", 1920, 1080, 8, true, 90, []string{"360p", "540p", "720p"}, false},
+		{"phone.mp4", 1920, 1080, 8, true, 90, []string{"360p", "540p", "720p", "1080p"}, false},
 		{"long.mp4", 640, 360, 65, false, 0, nil, true},
 	}
 	for _, c := range cases {
@@ -147,11 +147,13 @@ func TestR2ConverterMakesSizesLogoPosterAndRefusesLongVideos(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Portrait stays portrait: the 720p size of a phone video is 720 wide.
+		// Portrait stays portrait: the 720p size of a phone video is 720 wide, the 1080p one 1080.
 		if c.rotate != 0 || c.height > c.width {
-			out, _ := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", filepath.Join(output, "720p", "index.m3u8")).Output()
-			if strings.TrimSpace(string(out)) != "720,1280" {
-				t.Errorf("%s: 720p size is %q, want 720,1280", c.name, strings.TrimSpace(string(out)))
+			for folder, want := range map[string]string{"720p": "720,1280", "1080p": "1080,1920"} {
+				out, _ := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", filepath.Join(output, folder, "index.m3u8")).Output()
+				if strings.TrimSpace(string(out)) != want {
+					t.Errorf("%s: %s size is %q, want %s", c.name, folder, strings.TrimSpace(string(out)), want)
+				}
 			}
 		}
 		t.Logf("%s: %d files, %.1f MB, %.1f s to convert", c.name, len(files), float64(total)/1e6, time.Since(started).Seconds())
