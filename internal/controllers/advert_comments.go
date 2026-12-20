@@ -33,6 +33,9 @@ const (
 	commentPageSize      = 20
 	commentMaxChars      = 500
 	commentHideAtReports = 3
+	// A comment folds away once at least this many people dislike it and dislikes are
+	// more than twice the hearts.
+	commentLowRatedMin = "5"
 )
 
 type advertComment struct {
@@ -47,6 +50,11 @@ type advertComment struct {
 	CreatedAt   string `json:"created_at"`
 	Mine        bool   `json:"mine"`
 	CanDelete   bool   `json:"can_delete"`
+	// Hearts are shown; thumbs-downs never are. They only fold away a comment that
+	// many more people dislike than like (low_rated), so the app shows it collapsed.
+	Likes    int64 `json:"likes"`
+	MyVote   int   `json:"my_vote"`
+	LowRated bool  `json:"low_rated"`
 }
 
 // viewer reads the signed-in person when there is one. Comments are public like the
@@ -79,16 +87,20 @@ func commentCursor(c *fiber.Ctx) (*time.Time, string, error) {
 	return page.CursorTime, page.CursorID, nil
 }
 
-// The columns every list shares. $1 is the viewer ('' for a guest).
+// The columns every list shares. $1 is the viewer (” for a guest).
 const commentColumns = `c.id::text,c.user_id::text,COALESCE(u.full_name,'ATL member'),COALESCE(to_jsonb(u)->>'avatar_url',''),
  EXISTS(SELECT 1 FROM provider_members m WHERE m.user_id=c.user_id AND m.is_active AND m.provider_id=COALESCE(
   (SELECT p.provider_id FROM products p WHERE c.kind='product' AND p.id=c.listing_id),
-  (SELECT l.provider_id FROM provider_listings l WHERE c.kind='service' AND l.id=c.listing_id))),
+  (SELECT l.provider_id FROM provider_listings l WHERE c.kind='service' AND l.id=c.listing_id),
+  (SELECT e.provider_id FROM community_events e WHERE c.kind='event' AND e.id=c.listing_id))),
  c.body,COALESCE(r.full_name,''),c.replies,c.created_at,
  c.user_id::text=$1,
  c.user_id::text=$1 OR EXISTS(SELECT 1 FROM provider_members m WHERE $1<>'' AND m.user_id::text=$1 AND m.is_active AND m.provider_id=COALESCE(
   (SELECT p.provider_id FROM products p WHERE c.kind='product' AND p.id=c.listing_id),
-  (SELECT l.provider_id FROM provider_listings l WHERE c.kind='service' AND l.id=c.listing_id)))
+  (SELECT l.provider_id FROM provider_listings l WHERE c.kind='service' AND l.id=c.listing_id),
+  (SELECT e.provider_id FROM community_events e WHERE c.kind='event' AND e.id=c.listing_id))),
+ c.likes,COALESCE((SELECT v.vote FROM advert_comment_votes v WHERE $1<>'' AND v.comment_id=c.id AND v.user_id::text=$1),0),
+ c.dislikes>=` + commentLowRatedMin + ` AND c.dislikes>2*c.likes
  FROM advert_comments c JOIN users u ON u.id=c.user_id LEFT JOIN users r ON r.id=c.reply_to_user_id`
 
 // Hide comments between people who blocked each other (either way).
@@ -102,7 +114,7 @@ func scanComments(rows pgx.Rows, limit int) ([]advertComment, string, error) {
 	for rows.Next() {
 		var item advertComment
 		var at time.Time
-		if err := rows.Scan(&item.ID, &item.UserID, &item.Name, &item.AvatarURL, &item.IsCreator, &item.Body, &item.ReplyToName, &item.Replies, &at, &item.Mine, &item.CanDelete); err != nil {
+		if err := rows.Scan(&item.ID, &item.UserID, &item.Name, &item.AvatarURL, &item.IsCreator, &item.Body, &item.ReplyToName, &item.Replies, &at, &item.Mine, &item.CanDelete, &item.Likes, &item.MyVote, &item.LowRated); err != nil {
 			return nil, "", err
 		}
 		if len(items) == limit {
@@ -119,7 +131,7 @@ func scanComments(rows pgx.Rows, limit int) ([]advertComment, string, error) {
 // List gives one page of comments on an advert, newest first, with the advert's total.
 func (a *AdvertCommentController) List(c *fiber.Ctx) error {
 	kind, id := c.Params("kind"), c.Params("id")
-	if (kind != "product" && kind != "service") || uuid.Validate(id) != nil {
+	if !advertKind(kind) || uuid.Validate(id) != nil {
 		return fiber.ErrBadRequest
 	}
 	at, cursorID, err := commentCursor(c)
@@ -178,7 +190,7 @@ func (a *AdvertCommentController) Replies(c *fiber.Ctx) error {
 func (a *AdvertCommentController) Create(c *fiber.Ctx) error {
 	userID, _ := c.Locals("user_id").(string)
 	kind, id := c.Params("kind"), c.Params("id")
-	if (kind != "product" && kind != "service") || uuid.Validate(id) != nil {
+	if !advertKind(kind) || uuid.Validate(id) != nil {
 		return fiber.ErrBadRequest
 	}
 	var input struct {
@@ -257,7 +269,8 @@ func (a *AdvertCommentController) Remove(c *fiber.Ctx) error {
  SELECT c.id FROM advert_comments c WHERE c.id=$1::uuid AND c.state='visible' AND (c.user_id=$2::uuid OR EXISTS(
   SELECT 1 FROM provider_members m WHERE m.user_id=$2::uuid AND m.is_active AND m.provider_id=COALESCE(
    (SELECT p.provider_id FROM products p WHERE c.kind='product' AND p.id=c.listing_id),
-   (SELECT l.provider_id FROM provider_listings l WHERE c.kind='service' AND l.id=c.listing_id)))))
+   (SELECT l.provider_id FROM provider_listings l WHERE c.kind='service' AND l.id=c.listing_id),
+   (SELECT e.provider_id FROM community_events e WHERE c.kind='event' AND e.id=c.listing_id)))))
  UPDATE advert_comments SET state='removed',removed_reason=CASE WHEN user_id=$2::uuid THEN 'author' ELSE 'business' END
  WHERE state='visible' AND (id IN (SELECT id FROM target) OR parent_id IN (SELECT id FROM target))`, id, userID)
 	if err != nil {
@@ -317,4 +330,44 @@ func (a *AdvertCommentController) Report(c *fiber.Ctx) error {
 		return fiber.ErrInternalServerError
 	}
 	return c.JSON(fiber.Map{"reported": true})
+}
+
+// Vote gives a comment a heart (1), a thumbs-down (-1) or takes the vote back (0).
+// One vote per person; your own comments cannot be voted on.
+func (a *AdvertCommentController) Vote(c *fiber.Ctx) error {
+	userID, _ := c.Locals("user_id").(string)
+	id := c.Params("comment_id")
+	if uuid.Validate(id) != nil {
+		return fiber.ErrBadRequest
+	}
+	var input struct {
+		Vote int `json:"vote"`
+	}
+	if err := c.BodyParser(&input); err != nil || input.Vote < -1 || input.Vote > 1 {
+		return fiber.ErrBadRequest
+	}
+	ctx := c.Context()
+	var author string
+	err := a.db.QueryRow(ctx, `SELECT user_id::text FROM advert_comments WHERE id=$1::uuid AND state='visible'`, id).Scan(&author)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fiber.NewError(fiber.StatusNotFound, "That comment was removed.")
+	}
+	if err != nil {
+		return fiber.ErrInternalServerError
+	}
+	if author == userID && input.Vote != 0 {
+		return fiber.NewError(fiber.StatusBadRequest, "You cannot vote on your own comment.")
+	}
+	if input.Vote == 0 {
+		_, err = a.db.Exec(ctx, `DELETE FROM advert_comment_votes WHERE comment_id=$1::uuid AND user_id=$2::uuid`, id, userID)
+	} else {
+		_, err = a.db.Exec(ctx, `INSERT INTO advert_comment_votes(comment_id,user_id,vote) VALUES($1::uuid,$2::uuid,$3)
+ ON CONFLICT(comment_id,user_id) DO UPDATE SET vote=EXCLUDED.vote WHERE advert_comment_votes.vote<>EXCLUDED.vote`, id, userID, input.Vote)
+	}
+	if err != nil {
+		return fiber.ErrInternalServerError
+	}
+	var likes int64
+	_ = a.db.QueryRow(ctx, `SELECT likes FROM advert_comments WHERE id=$1::uuid`, id).Scan(&likes)
+	return c.JSON(fiber.Map{"likes": likes, "my_vote": input.Vote})
 }

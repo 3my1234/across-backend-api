@@ -23,7 +23,7 @@ func TestAdvertCommentsThreadsCountsAndSafety(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"140_advert_reactions.sql", "145_advert_count_lookup.sql", "148_advert_comments.sql", "148_advert_comments.sql"} {
+	for _, name := range []string{"140_advert_reactions.sql", "145_advert_count_lookup.sql", "148_advert_comments.sql", "148_advert_comments.sql", "151_events.sql"} {
 		sql, err := os.ReadFile("../../migrations/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -55,7 +55,10 @@ func TestAdvertCommentsThreadsCountsAndSafety(t *testing.T) {
 		t.Helper()
 		return communityCall(t, app, "GET", base, "", "", 200)["total"].(float64)
 	}
-	list := func(actor string) []any { t.Helper(); return communityCall(t, app, "GET", base, actor, "", 200)["items"].([]any) }
+	list := func(actor string) []any {
+		t.Helper()
+		return communityCall(t, app, "GET", base, actor, "", 200)["items"].([]any)
+	}
 
 	// Empty or long comments are refused, and so are comments on adverts that are gone.
 	post(amy, "   ", "", 400)

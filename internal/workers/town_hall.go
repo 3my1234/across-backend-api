@@ -21,6 +21,12 @@ func runTownHallExpiryLoop(ctx context.Context, db *pgxpool.Pool) {
 				log.Printf("discovery retention unavailable: %v", purgeErr)
 			}
 			lastDiscoveryPurge = time.Now()
+			// Event reminders ride on this housekeeping loop (every worker runs it).
+			if sent, remindErr := controllers.RunEventReminders(check, db); remindErr != nil {
+				log.Printf("event reminders unavailable: %v", remindErr)
+			} else if sent > 0 {
+				log.Printf("event reminders: sent %d", sent)
+			}
 		}
 		cancel()
 		heartbeat(ctx, "town_hall_expiry")

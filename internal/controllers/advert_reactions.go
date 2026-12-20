@@ -20,9 +20,13 @@ func NewAdvertReactionController(db *pgxpool.Pool) *AdvertReactionController {
 
 const maxSavedAdverts = 100
 
+// advertKind: products and services are adverts; events (migration 151) share their
+// hearts, saves and comments.
+func advertKind(kind string) bool { return kind == "product" || kind == "service" || kind == "event" }
+
 func reactionParams(c *fiber.Ctx) (kind, id, reaction string, err error) {
 	kind, id, reaction = c.Params("kind"), c.Params("id"), c.Params("reaction")
-	if (kind != "product" && kind != "service") || uuid.Validate(id) != nil || (reaction != "love" && reaction != "save") {
+	if !advertKind(kind) || uuid.Validate(id) != nil || (reaction != "love" && reaction != "save") {
 		return "", "", "", fiber.ErrBadRequest
 	}
 	return kind, id, reaction, nil
@@ -33,6 +37,9 @@ func (a *AdvertReactionController) listingExists(ctx context.Context, kind, id s
 	query := `SELECT EXISTS(SELECT 1 FROM products WHERE id=$1::uuid AND is_active AND published_at IS NOT NULL AND moderation_status='approved')`
 	if kind == "service" {
 		query = `SELECT EXISTS(SELECT 1 FROM provider_listings WHERE id=$1::uuid AND published_at IS NOT NULL AND status='approved')`
+	}
+	if kind == "event" {
+		query = `SELECT EXISTS(SELECT 1 FROM community_events WHERE id=$1::uuid AND state='live' AND ends_at>clock_timestamp())`
 	}
 	var ok bool
 	err := a.db.QueryRow(ctx, query, id).Scan(&ok)
@@ -141,7 +148,7 @@ func (a *AdvertReactionController) Saved(c *fiber.Ctx) error {
   SELECT l.provider_id,l.title,l.city,l.media_urls,l.price::float8,l.currency_code,(l.published_at IS NOT NULL AND l.status='approved')
   FROM provider_listings l WHERE r.kind='service' AND l.id=r.listing_id) x ON true
  LEFT JOIN provider_organizations o ON o.id=x.provider_id
- WHERE r.user_id=$1::uuid AND r.reaction='save' ORDER BY r.created_at DESC LIMIT $2`, userID, maxSavedAdverts)
+ WHERE r.user_id=$1::uuid AND r.reaction='save' AND r.kind IN('product','service') ORDER BY r.created_at DESC LIMIT $2`, userID, maxSavedAdverts)
 	if err != nil {
 		return fiber.ErrInternalServerError
 	}
@@ -244,7 +251,7 @@ func advertItems(c *fiber.Ctx) (kinds, ids []string) {
 	seen := map[string]bool{}
 	for _, key := range strings.Split(c.Query("items"), ",") {
 		kind, id, ok := strings.Cut(strings.TrimSpace(key), ":")
-		if !ok || (kind != "product" && kind != "service") || uuid.Validate(id) != nil || seen[kind+id] {
+		if !ok || !advertKind(kind) || uuid.Validate(id) != nil || seen[kind+id] {
 			continue
 		}
 		seen[kind+id] = true

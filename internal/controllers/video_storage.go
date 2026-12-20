@@ -15,9 +15,10 @@ import (
 )
 
 // videoInUse is true while any product or service of the business (archived and draft
-// ones included) lists the video u.url.
+// ones included) or any of its events (not removed) uses the video u.url.
 const videoInUse = `(EXISTS(SELECT 1 FROM products p WHERE p.provider_id=u.provider_id AND COALESCE(to_jsonb(p)#>'{factory_details,video_urls}','[]'::jsonb) @> jsonb_build_array(u.url))
- OR EXISTS(SELECT 1 FROM provider_listings l WHERE l.provider_id=u.provider_id AND COALESCE(to_jsonb(l)#>'{attributes,video_urls}','[]'::jsonb) @> jsonb_build_array(u.url)))`
+ OR EXISTS(SELECT 1 FROM provider_listings l WHERE l.provider_id=u.provider_id AND COALESCE(to_jsonb(l)#>'{attributes,video_urls}','[]'::jsonb) @> jsonb_build_array(u.url))
+ OR EXISTS(SELECT 1 FROM community_events e WHERE e.provider_id=u.provider_id AND e.video_url=u.url AND e.state<>'removed'))`
 
 // unusedVideoDue is true for a finished video that has been unused for the set number of
 // days, and only while a super admin has turned deletion on. Needs pol and u.
