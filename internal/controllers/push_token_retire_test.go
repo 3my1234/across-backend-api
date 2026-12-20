@@ -95,10 +95,19 @@ func TestRegisterRetiresStalePushTokens(t *testing.T) {
 	register(other, "theirs", "android", oldProject)
 	want(user, "old", "ios")
 
+	// An alert still waiting for the old entry must not stay queued once that entry retires.
+	if _, err = db.Exec(ctx, `INSERT INTO notification_push_deliveries(notification_id,push_token_id) SELECT gen_random_uuid(),id FROM user_push_tokens WHERE expo_push_token IN('ExpoPushToken[old]','ExpoPushToken[theirs]')`); err != nil {
+		t.Fatal(err)
+	}
+
 	// The same phone on the current build: the old-project entry stops; iPhone and others stay.
 	register(user, "new1", "android", newProject)
 	want(user, "new1", "ios")
 	want(other, "theirs")
+	var closed, waiting int
+	if err = db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE status='failed'),count(*) FILTER (WHERE status='pending') FROM notification_push_deliveries`).Scan(&closed, &waiting); err != nil || closed != 1 || waiting != 1 {
+		t.Fatalf("closed=%d waiting=%d %v (old entry's alert closes, other user's stays)", closed, waiting, err)
+	}
 
 	// Reinstalls on the current project keep only the three most recently seen.
 	for _, token := range []string{"new2", "new3", "new4"} {

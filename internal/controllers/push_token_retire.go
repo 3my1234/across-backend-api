@@ -16,15 +16,19 @@ const maxPushTokensPerPlatform = 3
 // so the phone showed each alert twice. When the registering app names its project,
 // the account's other-project (and project-less) tokens on that platform are retired,
 // and only the most recently seen few per platform stay active. Retiring only sets
-// disabled_at, so a retired phone comes back the next time its app registers.
+// disabled_at, so a retired phone comes back the next time its app registers. Alerts still
+// waiting for a retired phone are closed, so they do not sit in the push queue forever
+// (the same alerts go to the account's current phone).
 func retireStalePushTokens(ctx context.Context, tx pgx.Tx, user, current, platform string, project *string) error {
 	_, err := tx.Exec(ctx, `WITH keep AS (
  SELECT id FROM user_push_tokens
  WHERE user_id=$1::uuid AND platform=$3 AND disabled_at IS NULL
    AND ($4::uuid IS NULL OR expo_project_id=$4::uuid)
- ORDER BY id=$2::uuid DESC,last_seen_at DESC,id LIMIT $5)
-UPDATE user_push_tokens SET disabled_at=now(),updated_at=now()
-WHERE user_id=$1::uuid AND platform=$3 AND disabled_at IS NULL AND id NOT IN(SELECT id FROM keep)`,
+ ORDER BY id=$2::uuid DESC,last_seen_at DESC,id LIMIT $5),
+retired AS (UPDATE user_push_tokens SET disabled_at=now(),updated_at=now()
+ WHERE user_id=$1::uuid AND platform=$3 AND disabled_at IS NULL AND id NOT IN(SELECT id FROM keep) RETURNING id)
+UPDATE notification_push_deliveries SET status='failed',last_error='phone entry retired (newer registration)',updated_at=now()
+WHERE push_token_id IN(SELECT id FROM retired) AND status IN('pending','retry')`,
 		user, current, platform, project, maxPushTokensPerPlatform)
 	return err
 }
