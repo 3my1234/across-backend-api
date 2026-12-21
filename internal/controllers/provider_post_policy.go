@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -101,6 +102,14 @@ func (m *ProviderMarketplaceController) ProviderPostPolicy(c *fiber.Ctx) error {
 	result["video_upload_mode"] = map[bool]string{true: "stream", false: "storage"}[stream]
 	result["usage"] = usage
 	result["entitlements_version"] = 1
+	// The phone checks the daily video allowance before it spends time shrinking a video.
+	if used, next, err := videoDailyUsage(c.Context(), m.db, p); err == nil {
+		result["daily_videos_used"] = used
+		if policy.DailyVideos > 0 && used >= policy.DailyVideos && !next.IsZero() {
+			result["next_video_at"] = next.UTC().Format(time.RFC3339)
+			result["next_video_message"] = videoDailyLimitMessage(policy.DailyVideos, next)
+		}
+	}
 	return c.JSON(result)
 }
 

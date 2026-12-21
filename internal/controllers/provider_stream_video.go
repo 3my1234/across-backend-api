@@ -136,7 +136,8 @@ func (m *ProviderMarketplaceController) reserveStreamVideo(ctx context.Context, 
 		return fiber.ErrServiceUnavailable
 	}
 	if dailyUsed >= dailyLimit {
-		return videoDailyLimitError(dailyLimit)
+		_, next, _ := videoDailyUsage(ctx, tx, provider)
+		return fiber.NewError(429, videoDailyLimitMessage(dailyLimit, next))
 	}
 	if attemptsUsed >= max(attemptLimit, dailyLimit) || pendingUsed >= pendingLimit {
 		return fiber.NewError(429, "You have reached today's video upload limit, or other videos are still uploading. Finish or cancel those, then retry.")

@@ -6,6 +6,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"strings"
 	"time"
 )
 
@@ -44,7 +45,8 @@ func (m *ProviderMarketplaceController) reserveProviderVideo(ctx context.Context
 		return fiber.ErrServiceUnavailable
 	}
 	if dailyUsed >= daily {
-		return videoDailyLimitError(daily)
+		_, next, _ := videoDailyUsage(ctx, tx, provider)
+		return fiber.NewError(429, videoDailyLimitMessage(daily, next))
 	}
 	if attemptsUsed >= max(attempts, daily) || pendingUsed >= pending || occupied+size > maxStored {
 		return fiber.NewError(429, "Your video upload or storage allowance is full. Retry later or remove unused media through support.")
@@ -56,11 +58,53 @@ func (m *ProviderMarketplaceController) reserveProviderVideo(ctx context.Context
 	return tx.Commit(ctx)
 }
 
-func videoDailyLimitError(limit int) error {
-	if limit == 1 {
-		return fiber.NewError(429, "You can add 1 video a day. Please add the next one tomorrow.")
+// dailyVideoCount matches the reservation rule: uploads in the last 24 hours that
+// finished or are still on their way (failed ones do not count).
+const dailyVideoCount = `FROM provider_video_uploads WHERE provider_id=$1::uuid AND created_at>=clock_timestamp()-interval '24 hours'
+ AND (state='complete' OR (state<>'failed' AND (expires_at>clock_timestamp() OR lease_until>clock_timestamp())))`
+
+type videoQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// videoDailyUsage returns today's count and when the oldest counted upload leaves the
+// 24 hour window (the moment the next video is allowed).
+func videoDailyUsage(ctx context.Context, db videoQuerier, provider string) (int, time.Time, error) {
+	var used int
+	var oldest *time.Time
+	err := db.QueryRow(ctx, `SELECT count(*),min(created_at) `+dailyVideoCount, provider).Scan(&used, &oldest)
+	if err != nil || oldest == nil {
+		return used, time.Time{}, err
 	}
-	return fiber.NewError(429, fmt.Sprintf("You can add %d videos a day. Please add the next one tomorrow.", limit))
+	return used, oldest.Add(24 * time.Hour), nil
+}
+
+// videoDailyLimitMessage names the exact time (Lagos) instead of "tomorrow".
+func videoDailyLimitMessage(limit int, next time.Time) string {
+	count := "1 video"
+	if limit != 1 {
+		count = fmt.Sprintf("%d videos", limit)
+	}
+	if next.IsZero() {
+		return fmt.Sprintf("You can add %s a day. Please try again later.", count)
+	}
+	return fmt.Sprintf("You can add %s a day. You can add the next one %s.", count, lagosWhen(next, time.Now()))
+}
+
+// lagosWhen: "today at 4:07 pm", "tomorrow at 9:30 am" (Lagos time).
+func lagosWhen(at, now time.Time) string {
+	zone, err := time.LoadLocation("Africa/Lagos")
+	if err != nil {
+		zone = time.FixedZone("WAT", 3600)
+	}
+	at, now = at.In(zone), now.In(zone)
+	day := "on " + at.Format("Mon 2 Jan")
+	if y, m, d := at.Date(); y == now.Year() && m == now.Month() && d == now.Day() {
+		day = "today"
+	} else if t := now.AddDate(0, 0, 1); y == t.Year() && m == t.Month() && d == t.Day() {
+		day = "tomorrow"
+	}
+	return day + " at " + strings.ToLower(at.Format("3:04 pm"))
 }
 
 type providerVideoTicket struct {

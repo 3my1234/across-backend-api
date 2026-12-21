@@ -209,6 +209,16 @@ func TestFreeLaunchTwoVideosADay(t *testing.T) {
 			t.Fatal("third video today", err)
 		}
 	}
+	// The phone is told before it shrinks a video, with the exact time of the next slot.
+	used, next, err := videoDailyUsage(ctx, db, provider)
+	var oldest time.Time
+	_ = db.QueryRow(ctx, `SELECT min(created_at) FROM provider_video_uploads WHERE state='complete'`).Scan(&oldest)
+	if err != nil || used != 2 || !next.Equal(oldest.Add(24*time.Hour)) {
+		t.Fatal("daily usage", err, used, next, oldest)
+	}
+	if err := m.reserveStreamVideo(ctx, provider); err == nil || !strings.Contains(err.Error(), "You can add the next one tomorrow at ") && !strings.Contains(err.Error(), "You can add the next one today at ") {
+		t.Fatal("the limit names the time, not just tomorrow", err)
+	}
 	safetyExec(t, db, `UPDATE provider_video_uploads SET created_at=now()-interval '25 hours'`)
 	if err := m.reserveStreamVideo(ctx, provider); err != nil {
 		t.Fatal("the next day", err)
@@ -394,5 +404,21 @@ func TestVideoLengthByPlan(t *testing.T) {
 	var silver, bronze int
 	if err = db.QueryRow(context.Background(), `SELECT (provider_tier_benefits('silver')->>'max_video_seconds')::int,(provider_tier_benefits('bronze')->>'max_video_seconds')::int`).Scan(&silver, &bronze); err != nil || silver != 90 || bronze != 60 {
 		t.Fatal("plan pages show Silver 90 s and Bronze 60 s", err, silver, bronze)
+	}
+}
+
+func TestLagosWhen(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC) // 11:00 in Lagos
+	for at, want := range map[time.Time]string{
+		time.Date(2026, 12, 21, 15, 7, 0, 0, time.UTC): "today at 4:07 pm",
+		time.Date(2026, 12, 22, 8, 30, 0, 0, time.UTC):  "tomorrow at 9:30 am",
+		time.Date(2026, 12, 23, 8, 30, 0, 0, time.UTC):  "on Wed 23 Dec at 9:30 am",
+	} {
+		if got := lagosWhen(at, now); got != want {
+			t.Fatalf("%v: %q, want %q", at, got, want)
+		}
+	}
+	if got := videoDailyLimitMessage(2, time.Time{}); got != "You can add 2 videos a day. Please try again later." {
+		t.Fatal(got)
 	}
 }
