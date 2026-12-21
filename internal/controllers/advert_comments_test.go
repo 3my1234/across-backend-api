@@ -23,7 +23,7 @@ func TestAdvertCommentsThreadsCountsAndSafety(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"140_advert_reactions.sql", "145_advert_count_lookup.sql", "148_advert_comments.sql", "148_advert_comments.sql", "151_events.sql"} {
+	for _, name := range []string{"140_advert_reactions.sql", "145_advert_count_lookup.sql", "148_advert_comments.sql", "148_advert_comments.sql", "151_events.sql", "154_event_link.sql"} {
 		sql, err := os.ReadFile("../../migrations/" + name)
 		if err != nil {
 			t.Fatal(err)

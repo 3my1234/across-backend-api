@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log"
 	"math"
+	"net"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -69,6 +71,7 @@ type communityEvent struct {
 	PosterURL         string   `json:"poster_url"`
 	VideoURL          string   `json:"video_url"`
 	VideoThumbnailURL string   `json:"video_thumbnail_url"`
+	LinkURL           string   `json:"link_url"`
 	Going             int64    `json:"going"`
 	Loves             int64    `json:"loves"`
 	Comments          int64    `json:"comments"`
@@ -83,7 +86,7 @@ type communityEvent struct {
 // $1 is the viewer (” for a guest).
 const eventColumns = `e.id::text,e.provider_id::text,COALESCE(o.business_name,''),COALESCE(o.logo_url,''),o.verification_status='approved',
  e.title,e.description,e.category,e.starts_at,e.ends_at,e.venue,e.city,e.region,e.campus,e.latitude,e.longitude,e.price_ngn::float8,e.ticket_note,
- e.poster_url,COALESCE(e.video_url,''),COALESCE(e.video_thumbnail_url,''),e.going,COALESCE(rc.loves,0),COALESCE(rc.comments,0),e.state,
+ e.poster_url,COALESCE(e.video_url,''),COALESCE(e.video_thumbnail_url,''),COALESCE(e.link_url,''),e.going,COALESCE(rc.loves,0),COALESCE(rc.comments,0),e.state,
  $1<>'' AND EXISTS(SELECT 1 FROM community_event_going g WHERE g.event_id=e.id AND g.user_id::text=$1),
  $1<>'' AND EXISTS(SELECT 1 FROM advert_reactions r WHERE r.kind='event' AND r.listing_id=e.id AND r.reaction='love' AND r.user_id::text=$1),
  $1<>'' AND EXISTS(SELECT 1 FROM provider_members m WHERE m.provider_id=e.provider_id AND m.user_id::text=$1 AND m.is_active)
@@ -97,7 +100,7 @@ func scanEvents(rows pgx.Rows) ([]communityEvent, error) {
 		var e communityEvent
 		var ends time.Time
 		if err := rows.Scan(&e.ID, &e.ProviderID, &e.BusinessName, &e.BusinessLogo, &e.Verified, &e.Title, &e.Description, &e.Category, &e.startsAt, &ends,
-			&e.Venue, &e.City, &e.Region, &e.Campus, &e.Latitude, &e.Longitude, &e.PriceNGN, &e.TicketNote, &e.PosterURL, &e.VideoURL, &e.VideoThumbnailURL,
+			&e.Venue, &e.City, &e.Region, &e.Campus, &e.Latitude, &e.Longitude, &e.PriceNGN, &e.TicketNote, &e.PosterURL, &e.VideoURL, &e.VideoThumbnailURL, &e.LinkURL,
 			&e.Going, &e.Loves, &e.Comments, &e.Status, &e.IAmGoing, &e.Loved, &e.CanEdit); err != nil {
 			return nil, err
 		}
@@ -252,9 +255,11 @@ type eventInput struct {
 	PosterURL         string   `json:"poster_url"`
 	VideoURL          string   `json:"video_url"`
 	VideoThumbnailURL string   `json:"video_thumbnail_url"`
+	LinkURL           string   `json:"link_url"`
 }
 
 type eventFields struct {
+	link                                                                      *string
 	title, description, category, venue, city, region, campus, ticket, poster string
 	video, thumbnail                                                          *string
 	starts, ends                                                              time.Time
@@ -319,6 +324,9 @@ func (in eventInput) validate() (eventFields, error) {
 		return f, fiber.NewError(fiber.StatusUnprocessableEntity, "Enter a ticket price from ₦0 to ₦10,000,000, or leave it free.")
 	}
 	f.price = in.PriceNGN
+	if f.link, err = eventLink(in.LinkURL); err != nil {
+		return f, err
+	}
 	f.poster = strings.TrimSpace(in.PosterURL)
 	if !strings.HasPrefix(f.poster, "https://") {
 		return f, fiber.NewError(fiber.StatusUnprocessableEntity, "Add a poster for the event.")
@@ -373,9 +381,9 @@ func (e *EventController) Create(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, "This event has already ended.")
 	}
 	var id string
-	err = e.db.QueryRow(c.Context(), `INSERT INTO community_events(provider_id,created_by,title,description,category,starts_at,ends_at,venue,city,region,campus,latitude,longitude,price_ngn,ticket_note,poster_url,video_url,video_thumbnail_url)
- VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id::text`,
-		provider, user, f.title, f.description, f.category, f.starts, f.ends, f.venue, f.city, f.region, f.campus, f.lat, f.lng, f.price, f.ticket, f.poster, f.video, f.thumbnail).Scan(&id)
+	err = e.db.QueryRow(c.Context(), `INSERT INTO community_events(provider_id,created_by,title,description,category,starts_at,ends_at,venue,city,region,campus,latitude,longitude,price_ngn,ticket_note,poster_url,video_url,video_thumbnail_url,link_url)
+ VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id::text`,
+		provider, user, f.title, f.description, f.category, f.starts, f.ends, f.venue, f.city, f.region, f.campus, f.lat, f.lng, f.price, f.ticket, f.poster, f.video, f.thumbnail, f.link).Scan(&id)
 	if err != nil {
 		return eventRuleError(err)
 	}
@@ -402,10 +410,10 @@ func (e *EventController) Update(c *fiber.Ctx) error {
 		return err
 	}
 	tag, err := e.db.Exec(c.Context(), `UPDATE community_events e SET title=$3,description=$4,category=$5,starts_at=$6,ends_at=$7,venue=$8,city=$9,region=$10,campus=$11,
- latitude=$12,longitude=$13,price_ngn=$14,ticket_note=$15,poster_url=$16,video_url=$17,video_thumbnail_url=$18
+ latitude=$12,longitude=$13,price_ngn=$14,ticket_note=$15,poster_url=$16,video_url=$17,video_thumbnail_url=$18,link_url=$19
  WHERE e.id=$1::uuid AND e.state='live' AND e.ends_at>clock_timestamp()
  AND EXISTS(SELECT 1 FROM provider_members m WHERE m.provider_id=e.provider_id AND m.user_id=$2::uuid AND m.is_active)`,
-		id, user, f.title, f.description, f.category, f.starts, f.ends, f.venue, f.city, f.region, f.campus, f.lat, f.lng, f.price, f.ticket, f.poster, f.video, f.thumbnail)
+		id, user, f.title, f.description, f.category, f.starts, f.ends, f.venue, f.city, f.region, f.campus, f.lat, f.lng, f.price, f.ticket, f.poster, f.video, f.thumbnail, f.link)
 	if err != nil {
 		return eventRuleError(err)
 	}
@@ -589,4 +597,31 @@ FROM marked m JOIN community_events e ON e.id=m.event_id`, eventReminderAhead.St
 		return 0, err
 	}
 	return tag.RowsAffected(), nil
+}
+
+// eventLink checks the organiser's optional link: a real https web address, no hidden
+// login in it, no bare IP address. "example.com/tickets" becomes "https://example.com/tickets".
+func eventLink(raw string) (*string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	bad := fiber.NewError(fiber.StatusUnprocessableEntity, "The link is not valid. Use a web address like https://yoursite.com")
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > 300 || strings.ContainsAny(raw, " \t\n<>\"") {
+		return nil, bad
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return nil, fiber.NewError(fiber.StatusUnprocessableEntity, "Use a secure link that starts with https://")
+	}
+	host := strings.ToLower(u.Hostname())
+	if u.User != nil || host == "" || !strings.Contains(host, ".") || net.ParseIP(host) != nil || strings.HasSuffix(host, ".") {
+		return nil, bad
+	}
+	u.Scheme, u.Host = "https", strings.ToLower(u.Host)
+	clean := u.String()
+	return &clean, nil
 }

@@ -27,7 +27,7 @@ func TestEventsPostBrowseGoingCommentsAndSafety(t *testing.T) {
 	exec(`CREATE TABLE IF NOT EXISTS provider_post_video_assets(url text,provider_id uuid,duration_seconds float8,size_bytes bigint,thumbnail_url text)`)
 	exec(`CREATE TABLE IF NOT EXISTS social_blocks(blocker_id uuid,blocked_id uuid,created_at timestamptz DEFAULT now(),PRIMARY KEY(blocker_id,blocked_id))`)
 	exec(`CREATE OR REPLACE FUNCTION provider_current_benefits(p uuid) RETURNS jsonb LANGUAGE sql AS $$ SELECT '{"max_video_bytes":1073741824}'::jsonb $$`)
-	for _, name := range []string{"140_advert_reactions.sql", "145_advert_count_lookup.sql", "148_advert_comments.sql", "151_events.sql", "151_events.sql"} {
+	for _, name := range []string{"140_advert_reactions.sql", "145_advert_count_lookup.sql", "148_advert_comments.sql", "151_events.sql", "151_events.sql", "154_event_link.sql"} {
 		sql, err := os.ReadFile("../../migrations/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -191,7 +191,11 @@ func TestEventsPostBrowseGoingCommentsAndSafety(t *testing.T) {
 
 	// Only the business edits; reports hide after five people; the owner cannot report.
 	communityCall(t, app, "PUT", "/ev/"+far, people[0], `{"title":"Stolen","starts_at":"`+at(72*time.Hour)+`","venue":"Somewhere","city":"Abuja","poster_url":"`+poster+`"}`, 404)
-	if r := communityCall(t, app, "PUT", "/ev/"+far, owner, `{"title":"Abuja Concert Live","starts_at":"`+at(72*time.Hour)+`","venue":"Eagle Square","city":"Abuja","poster_url":"`+poster+`"}`, 200); r["title"] != "Abuja Concert Live" {
+	communityCall(t, app, "PUT", "/ev/"+far, owner, `{"title":"Abuja Concert Live","starts_at":"`+at(72*time.Hour)+`","venue":"Eagle Square","city":"Abuja","poster_url":"`+poster+`","link_url":"http://tickets.example.com"}`, 422)
+	if r := communityCall(t, app, "PUT", "/ev/"+far, owner, `{"title":"Abuja Concert Live","starts_at":"`+at(72*time.Hour)+`","venue":"Eagle Square","city":"Abuja","poster_url":"`+poster+`","link_url":"Tickets.Example.com/abuja"}`, 200); r["link_url"] != "https://tickets.example.com/abuja" {
+		t.Fatalf("organiser link not saved cleanly: %v", r["link_url"])
+	}
+	if r := communityCall(t, app, "PUT", "/ev/"+far, owner, `{"title":"Abuja Concert Live","starts_at":"`+at(72*time.Hour)+`","venue":"Eagle Square","city":"Abuja","poster_url":"`+poster+`"}`, 200); r["title"] != "Abuja Concert Live" || r["link_url"] != "" {
 		t.Fatalf("edit: %v", r)
 	}
 	communityCall(t, app, "POST", "/ev/"+far+"/report", owner, `{}`, 400)
@@ -275,5 +279,20 @@ func TestEventWeekendWindow(t *testing.T) {
 	}
 	if f, tt := eventWindow("", wed); f != nil || tt != nil {
 		t.Fatal("no window by default")
+	}
+}
+
+func TestEventLink(t *testing.T) {
+	good := map[string]string{"": "", "example.com": "https://example.com", " https://Shop.NG/tickets?id=4 ": "https://shop.ng/tickets?id=4", "instagram.com/fireandsand": "https://instagram.com/fireandsand"}
+	for in, want := range good {
+		got, err := eventLink(in)
+		if err != nil || (got == nil) != (want == "") || (got != nil && *got != want) {
+			t.Fatalf("%q: got %v %v, want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"http://example.com", "javascript:alert(1)", "https://user:pass@bank.com", "https://192.168.1.1/x", "https://localhost", "ftp://x.com", "https://exa mple.com", "https://" + strings.Repeat("a", 300) + ".com"} {
+		if _, err := eventLink(in); err == nil {
+			t.Fatalf("%q should be refused", in)
+		}
 	}
 }
