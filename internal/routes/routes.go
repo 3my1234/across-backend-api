@@ -311,6 +311,8 @@ func Register(app *fiber.App, db, readDB *pgxpool.Pool, cache *redis.Client, cfg
 	adminRoutes.Post("/safety/holds/:user_id/clear", safetyOnly, safetyController.AdminClearHold)
 	adminRoutes.Get("/community/reports/:report_id/messages", safetyOnly, privateCommunity, communityController.ReportMessages)
 	adminRoutes.Post("/community/reports/:report_id/resolve", safetyOnly, privateCommunity, communityController.ResolveReport)
+	adminRoutes.Get("/events/reports", safetyOnly, events.AdminReports)
+	adminRoutes.Post("/events/:id/:action", safetyOnly, events.AdminDecide)
 	adminRoutes.Get("/support/tickets/:ticket_id/messages", supportOnly, supportController.AdminGetTicketMessages)
 	adminRoutes.Post("/support/tickets/:ticket_id/read", supportOnly, supportController.AdminMarkTicketRead)
 	adminRoutes.Post("/support/tickets/:ticket_id/reply", supportOnly, supportController.AdminReply)

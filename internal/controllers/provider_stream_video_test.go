@@ -284,3 +284,36 @@ func TestStreamVideoCleanupReleasesOnlyUnusedVideos(t *testing.T) {
 		t.Fatal("cleanup not idempotent", again)
 	}
 }
+
+// Event videos are two minutes whatever the plan allows for products and services.
+func TestStreamEventVideoIsTwoMinutes(t *testing.T) {
+	m, app, fake := streamTestApp(t)
+	ctx := context.Background()
+	user, provider, _ := tierProvider(t, m.db, "provider-diamond")
+	status, upload := call(t, app, "POST", "/stream-upload", user, `{"upload_length":20000000,"filename":"party.mp4","purpose":"event"}`)
+	if status != 201 || upload["max_duration_seconds"].(float64) != 120 {
+		t.Fatal("event upload", status, upload)
+	}
+	if !strings.Contains(fake.creates[0].Get("Upload-Metadata"), "maxDurationSeconds "+base64.StdEncoding.EncodeToString([]byte("120"))) {
+		t.Fatal("Cloudflare must stop event uploads at two minutes", fake.creates[0])
+	}
+	key := upload["key"].(string)
+	var stored int
+	if err := m.db.QueryRow(ctx, `SELECT max_seconds FROM provider_video_uploads WHERE key=$1`, key).Scan(&stored); err != nil || stored != 120 {
+		t.Fatal("the limit is kept with the upload", err, stored)
+	}
+	// Longer than two minutes: refused even though the plan allows ten.
+	fake.finish(strings.TrimPrefix(key, "stream/"+provider+"/"), 130, "ready")
+	if _, err := m.db.Exec(ctx, `UPDATE provider_video_uploads SET stream_checked_at=NULL WHERE key=$1`, key); err != nil {
+		t.Fatal(err)
+	}
+	call(t, app, "GET", "/status?key="+key, user, "")
+	var state, reason string
+	if err := m.db.QueryRow(ctx, `SELECT state,COALESCE(error_code,'') FROM provider_video_uploads WHERE key=$1`, key).Scan(&state, &reason); err != nil || state != "failed" || reason != "stream_too_long" {
+		t.Fatal("a 130 second event video must be refused as too long", err, state, reason)
+	}
+	// A normal product video keeps the plan's length.
+	if status, plain := call(t, app, "POST", "/stream-upload", user, `{"upload_length":20000000,"filename":"shop.mp4"}`); status != 201 || plain["max_duration_seconds"].(float64) != 600 {
+		t.Fatal("product upload", status, plain)
+	}
+}

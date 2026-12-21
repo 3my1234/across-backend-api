@@ -51,6 +51,8 @@ func (m *ProviderMarketplaceController) StreamVideoUpload(c *fiber.Ctx) error {
 		UploadLength  int64    `json:"upload_length"`
 		Filename      string   `json:"filename"`
 		UploadMethods []string `json:"upload_methods"`
+		// "event": an event video, up to two minutes whatever the plan allows.
+		Purpose string `json:"purpose"`
 	}
 	if c.BodyParser(&payload) != nil {
 		return fiber.ErrBadRequest
@@ -73,11 +75,16 @@ func (m *ProviderMarketplaceController) StreamVideoUpload(c *fiber.Ctx) error {
 	if payload.UploadLength <= 0 || policy.VideoBytes <= 0 || payload.UploadLength > policy.VideoBytes {
 		return fiber.NewError(422, "This video is larger than your upload allowance. Trim it or record at a lower resolution.")
 	}
+	seconds, fixed := policy.VideoSeconds, (*int)(nil)
+	if payload.Purpose == "event" {
+		seconds = eventVideoSeconds
+		fixed = &seconds
+	}
 	if err = m.reserveStreamVideo(c.UserContext(), provider); err != nil {
 		return err
 	}
 	if r2 {
-		return m.r2VideoUpload(c, provider, payload.UploadLength, policy.VideoSeconds)
+		return m.r2VideoUpload(c, provider, payload.UploadLength, seconds, fixed)
 	}
 	usage, err := m.stream.StorageUsage(c.UserContext())
 	if err != nil {
@@ -86,27 +93,27 @@ func (m *ProviderMarketplaceController) StreamVideoUpload(c *fiber.Ctx) error {
 	}
 	var reserve int
 	_ = m.db.QueryRow(c.UserContext(), `SELECT stream_storage_reserve_minutes FROM provider_video_launch_policy WHERE singleton`).Scan(&reserve)
-	if usage.LimitMinutes > 0 && usage.StoredMinutes+float64(reserve)+float64(policy.VideoSeconds)/60 > usage.LimitMinutes {
+	if usage.LimitMinutes > 0 && usage.StoredMinutes+float64(reserve)+float64(seconds)/60 > usage.LimitMinutes {
 		log.Printf("stream storage near limit: stored_minutes=%.0f limit_minutes=%.0f; raise the Cloudflare Stream storage plan", usage.StoredMinutes, usage.LimitMinutes)
 		c.Set("Retry-After", "600")
 		return c.Status(503).JSON(fiber.Map{"message": "Video storage is temporarily full. Your listing can be published without a video; please add it later."})
 	}
 	ctx, cancel := context.WithTimeout(c.UserContext(), 15*time.Second)
 	defer cancel()
-	uploadURL, uid, err := m.stream.CreateUpload(ctx, payload.UploadLength, policy.VideoSeconds, provider, "provider "+provider, time.Now().Add(streamUploadWindow))
+	uploadURL, uid, err := m.stream.CreateUpload(ctx, payload.UploadLength, seconds, provider, "provider "+provider, time.Now().Add(streamUploadWindow))
 	if err != nil {
 		c.Set("Retry-After", "15")
 		return c.Status(503).JSON(fiber.Map{"message": "The video service could not start this upload. Please retry."})
 	}
 	m.stream.Forget()
 	key := "stream/" + provider + "/" + uid
-	if _, err = m.db.Exec(c.UserContext(), `INSERT INTO provider_video_uploads(key,provider_id,asset_id,size_bytes,state,processing_mode,stream_uid,expires_at) VALUES($1,$2::uuid,$3::uuid,$4,'processing','stream',$5,clock_timestamp()+$6::interval)`, key, provider, uuid.NewString(), payload.UploadLength, uid, streamUploadWindow.String()); err != nil {
+	if _, err = m.db.Exec(c.UserContext(), `INSERT INTO provider_video_uploads(key,provider_id,asset_id,size_bytes,state,processing_mode,stream_uid,expires_at,max_seconds) VALUES($1,$2::uuid,$3::uuid,$4,'processing','stream',$5,clock_timestamp()+$6::interval,$7)`, key, provider, uuid.NewString(), payload.UploadLength, uid, streamUploadWindow.String(), fixed); err != nil {
 		// Never strand the reserved Stream upload without a local record.
 		_ = m.stream.Delete(context.Background(), uid)
 		return fiber.ErrServiceUnavailable
 	}
 	c.Set("Cache-Control", "private, no-store")
-	return c.Status(201).JSON(fiber.Map{"key": key, "upload_url": uploadURL, "max_duration_seconds": policy.VideoSeconds, "expires_in_seconds": int(streamUploadWindow.Seconds())})
+	return c.Status(201).JSON(fiber.Map{"key": key, "upload_url": uploadURL, "max_duration_seconds": seconds, "expires_in_seconds": int(streamUploadWindow.Seconds())})
 }
 
 // Short provider-row lock for daily/pending counts; the Cloudflare call happens after commit.
@@ -188,10 +195,11 @@ func (m *ProviderMarketplaceController) refreshStreamVideo(ctx context.Context, 
 	if err != nil {
 		return nil
 	}
-	if video.Duration > float64(policy.VideoSeconds)+1 {
+	limit := uploadSeconds(ctx, m.db, row.key, policy.VideoSeconds)
+	if video.Duration > float64(limit)+1 {
 		return m.failStream(ctx, row, "stream_too_long", true)
 	}
-	duration := math.Min(video.Duration, float64(policy.VideoSeconds))
+	duration := math.Min(video.Duration, float64(limit))
 	size := max(video.Size, 1)
 	tx, err := m.db.Begin(ctx)
 	if err != nil {

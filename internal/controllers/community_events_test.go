@@ -230,6 +230,34 @@ func TestEventsPostBrowseGoingCommentsAndSafety(t *testing.T) {
 	if refusals != 0 {
 		t.Fatal("the sixth event of the day must not be saved")
 	}
+	// The team reviews reported events: the hidden one is listed with its reasons,
+	// restoring shows it again and closes the reports; removing takes it down.
+	exec(`CREATE TABLE IF NOT EXISTS admin_audit_logs(actor_id uuid,action text,entity_type text,entity_id uuid,priority text DEFAULT 'normal',metadata jsonb)`)
+	app.Get("/admin/events/reports", events.AdminReports)
+	app.Post("/admin/events/:id/:action", events.AdminDecide)
+	queue := communityCall(t, app, "GET", "/admin/events/reports", owner, "", 200)["items"].([]any)
+	if len(queue) != 1 || queue[0].(map[string]any)["id"] != far || queue[0].(map[string]any)["open_reports"] != float64(5) ||
+		len(queue[0].(map[string]any)["reports"].([]any)) != 5 {
+		t.Fatalf("the hidden event waits for the team with its reports: %v", queue)
+	}
+	communityCall(t, app, "POST", "/admin/events/"+far+"/keep", owner, "", 409) // hidden: restore or remove, not keep
+	communityCall(t, app, "POST", "/admin/events/"+far+"/restore", owner, "", 204)
+	communityCall(t, app, "GET", "/ev/"+far, people[0], "", 200)
+	var open, audited int
+	_ = db.QueryRow(ctx, `SELECT count(*) FROM community_event_reports WHERE event_id=$1 AND state='open'`, far).Scan(&open)
+	_ = db.QueryRow(ctx, `SELECT count(*) FROM admin_audit_logs WHERE action='event_restore' AND entity_id=$1`, far).Scan(&audited)
+	if open != 0 || audited != 1 {
+		t.Fatalf("restoring closes the reports and is recorded: open=%d audited=%d", open, audited)
+	}
+	if queue = communityCall(t, app, "GET", "/admin/events/reports", owner, "", 200)["items"].([]any); len(queue) != 0 {
+		t.Fatalf("nothing left to review: %v", queue)
+	}
+	communityCall(t, app, "POST", "/ev/"+far+"/report", people[5], `{"reason":"still fake"}`, 200)
+	communityCall(t, app, "POST", "/admin/events/"+far+"/remove", owner, "", 204)
+	communityCall(t, app, "GET", "/ev/"+far, people[0], "", 404)
+	communityCall(t, app, "POST", "/admin/events/"+partyID+"/restore", owner, "", 409) // the business cancelled it; the team cannot bring it back
+	communityCall(t, app, "POST", "/admin/events/"+far+"/restore", owner, "", 204)       // a wrong removal can be undone
+	communityCall(t, app, "POST", "/admin/events/"+far+"/delete", owner, "", 404)
 }
 
 func TestEventWeekendWindow(t *testing.T) {

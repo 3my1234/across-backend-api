@@ -153,5 +153,9 @@ END $$;
 DROP TRIGGER IF EXISTS advert_comment_vote_counts ON advert_comment_votes;
 CREATE TRIGGER advert_comment_vote_counts AFTER INSERT OR UPDATE OF vote OR DELETE ON advert_comment_votes FOR EACH ROW EXECUTE FUNCTION maintain_advert_comment_votes();
 
+-- Event videos may be two minutes whatever the plan allows for products and services.
+-- The length is fixed when the upload starts (NULL = the plan's length, as before).
+ALTER TABLE IF EXISTS provider_video_uploads ADD COLUMN IF NOT EXISTS max_seconds integer CHECK (max_seconds IS NULL OR max_seconds BETWEEN 5 AND 600);
+
 -- Finished videos used by an event are "in use" (see videoInUse in video_storage.go).
 CREATE INDEX IF NOT EXISTS community_events_video ON community_events(provider_id, video_url) WHERE video_url IS NOT NULL;

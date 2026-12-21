@@ -76,7 +76,21 @@ func useR2(ctx context.Context, db *pgxpool.Pool, cfg config.Config, userID stri
 
 // r2VideoUpload hands the phone one signed upload for the private bucket. The daily
 // and pending limits were already checked by reserveStreamVideo.
-func (m *ProviderMarketplaceController) r2VideoUpload(c *fiber.Ctx, provider string, length int64, seconds int) error {
+// eventVideoSeconds: event videos may be two minutes whatever the plan allows for
+// product and service videos (owner decision, 20 Dec 2026).
+const eventVideoSeconds = 120
+
+// uploadSeconds is the length this upload may have: fixed when it started (events), or
+// else the plan's length.
+func uploadSeconds(ctx context.Context, db *pgxpool.Pool, key string, plan int) int {
+	var fixed *int
+	if db.QueryRow(ctx, `SELECT max_seconds FROM provider_video_uploads WHERE key=$1`, key).Scan(&fixed) == nil && fixed != nil && *fixed > 0 {
+		return *fixed
+	}
+	return plan
+}
+
+func (m *ProviderMarketplaceController) r2VideoUpload(c *fiber.Ctx, provider string, length int64, seconds int, fixed *int) error {
 	upload, _ := r2Clients(m.cfg)
 	if upload == nil {
 		return fiber.ErrServiceUnavailable
@@ -87,7 +101,7 @@ func (m *ProviderMarketplaceController) r2VideoUpload(c *fiber.Ctx, provider str
 	if err != nil {
 		return fiber.ErrServiceUnavailable
 	}
-	if _, err = m.db.Exec(c.UserContext(), `INSERT INTO provider_video_uploads(key,provider_id,asset_id,size_bytes,state,processing_mode,expires_at) VALUES($1,$2::uuid,$3::uuid,$4,'pending','background',clock_timestamp()+$5::interval)`, key, provider, id, length, r2UploadWindow.String()); err != nil {
+	if _, err = m.db.Exec(c.UserContext(), `INSERT INTO provider_video_uploads(key,provider_id,asset_id,size_bytes,state,processing_mode,expires_at,max_seconds) VALUES($1,$2::uuid,$3::uuid,$4,'pending','background',clock_timestamp()+$5::interval,$6)`, key, provider, id, length, r2UploadWindow.String(), fixed); err != nil {
 		return fiber.ErrServiceUnavailable
 	}
 	c.Set("Cache-Control", "private, no-store")
@@ -228,7 +242,7 @@ func runR2VideoJob(ctx context.Context, db *pgxpool.Pool, cfg config.Config, cli
 		return err
 	}
 	*phase = "verification_and_encoding"
-	seconds := min(policy.VideoSeconds, maxPostVideoSeconds)
+	seconds := min(uploadSeconds(ctx, db, job.key, policy.VideoSeconds), maxPostVideoSeconds)
 	duration, err := processR2Video(ctx, input, output, seconds)
 	if err != nil {
 		return err

@@ -34,7 +34,8 @@ func durableVideoDB(t *testing.T, later ...string) *pgxpool.Pool {
 	}
 	applyMetalOrderSwap(t, db)
 	// Events (migration 151) can use a video too; the in-use check reads them.
-	if _, err := db.Exec(context.Background(), `CREATE TABLE IF NOT EXISTS community_events(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),provider_id uuid,video_url text,state text NOT NULL DEFAULT 'live')`); err != nil {
+	if _, err := db.Exec(context.Background(), `CREATE TABLE IF NOT EXISTS community_events(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),provider_id uuid,video_url text,state text NOT NULL DEFAULT 'live');
+ALTER TABLE provider_video_uploads ADD COLUMN IF NOT EXISTS max_seconds integer`); err != nil {
 		t.Fatal(err)
 	}
 	return db
