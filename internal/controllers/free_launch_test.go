@@ -367,3 +367,32 @@ func TestLaunchAccessForInstalledApps(t *testing.T) {
 		t.Error("a planned end date is shown", until)
 	}
 }
+
+// Video length by plan (owner, 21 Dec 2026): Free/Bronze 60 s, Silver 90 s, Gold 2 min,
+// Diamond 3 min, during the free launch and after it.
+func TestVideoLengthByPlan(t *testing.T) {
+	db := launchTestDB(t)
+	raw, err := os.ReadFile("../../migrations/152_video_length_tiers.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	safetyExec(t, db, string(raw))
+	safetyExec(t, db, string(raw)) // running it again changes nothing
+	safetyExec(t, db, `UPDATE provider_video_launch_policy SET gold_max_seconds=120,diamond_max_seconds=180`)
+	plans := map[string]int{"": 60, "provider-monthly": 60, "provider-growth": 90, "provider-business": 120, "provider-diamond": 180}
+	ids := map[string]string{}
+	for plan := range plans {
+		_, ids[plan], _ = tierProvider(t, db, plan)
+	}
+	safetyExec(t, db, `UPDATE launch_program SET enabled=true,starts_at=now()-interval '1 minute'`)
+	for plan, want := range plans {
+		_, tier, _ := launchIdentity(t, db, ids[plan])
+		if p := launchPolicy(t, db, ids[plan]); p.VideoSeconds != want || p.Videos == 0 {
+			t.Fatalf("free launch, plan %q (%s): %d seconds, %d videos; want %d", plan, tier, p.VideoSeconds, p.Videos, want)
+		}
+	}
+	var silver, bronze int
+	if err = db.QueryRow(context.Background(), `SELECT (provider_tier_benefits('silver')->>'max_video_seconds')::int,(provider_tier_benefits('bronze')->>'max_video_seconds')::int`).Scan(&silver, &bronze); err != nil || silver != 90 || bronze != 60 {
+		t.Fatal("plan pages show Silver 90 s and Bronze 60 s", err, silver, bronze)
+	}
+}
