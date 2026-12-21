@@ -109,6 +109,7 @@ func (nc *NotificationsController) RegisterPushToken(c *fiber.Ctx) error {
 		SoundEnabled        *bool   `json:"sound_enabled"`
 		NotificationChannel string  `json:"notification_channel"`
 		ExpoProjectID       *string `json:"expo_project_id"`
+		DeviceID            string  `json:"device_id"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid push token payload")
@@ -133,6 +134,10 @@ func (nc *NotificationsController) RegisterPushToken(c *fiber.Ctx) error {
 		}
 	}
 
+	var deviceID *string
+	if id := strings.TrimSpace(req.DeviceID); len(id) >= 8 && len(id) <= 128 {
+		deviceID = &id
+	}
 	soundEnabled := true
 	if req.SoundEnabled != nil {
 		soundEnabled = *req.SoundEnabled
@@ -144,19 +149,23 @@ func (nc *NotificationsController) RegisterPushToken(c *fiber.Ctx) error {
 	defer tx.Rollback(c.Context())
 	var tokenID string
 	if err := tx.QueryRow(c.Context(), `
-		INSERT INTO user_push_tokens(user_id, expo_push_token, platform, sound_enabled, notification_channel, expo_project_id)
-		VALUES ($1::uuid, $2::text, $3::text, $4::boolean, $5::text, $6::uuid)
+		INSERT INTO user_push_tokens(user_id, expo_push_token, platform, sound_enabled, notification_channel, expo_project_id, device_id)
+		VALUES ($1::uuid, $2::text, $3::text, $4::boolean, $5::text, $6::uuid, $7::text)
 		ON CONFLICT (expo_push_token) DO UPDATE
 		SET user_id = EXCLUDED.user_id,
 			platform = EXCLUDED.platform,
 			sound_enabled = EXCLUDED.sound_enabled,
  notification_channel = EXCLUDED.notification_channel,
  expo_project_id = COALESCE(EXCLUDED.expo_project_id,user_push_tokens.expo_project_id),
+ device_id = COALESCE(EXCLUDED.device_id,user_push_tokens.device_id),
 			disabled_at = NULL,
 			last_seen_at = now(),
 			updated_at = now()
 		RETURNING id::text
-	`, userID, req.Token, req.Platform, soundEnabled, req.NotificationChannel, req.ExpoProjectID).Scan(&tokenID); err != nil {
+	`, userID, req.Token, req.Platform, soundEnabled, req.NotificationChannel, req.ExpoProjectID, deviceID).Scan(&tokenID); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "push registration failed")
+	}
+	if err := retireSamePhonePushTokens(c.Context(), tx, tokenID, deviceID); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "push registration failed")
 	}
 	if err := retireStalePushTokens(c.Context(), tx, userID, tokenID, req.Platform, req.ExpoProjectID); err != nil {

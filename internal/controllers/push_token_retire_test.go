@@ -25,7 +25,7 @@ func TestRegisterRetiresStalePushTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"069_device_notification_channels.sql", "070_push_project_isolation.sql"} {
+	for _, name := range []string{"069_device_notification_channels.sql", "070_push_project_isolation.sql", "153_push_device_id.sql"} {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "migrations", name))
 		if err != nil {
 			t.Fatal(err)
@@ -124,4 +124,26 @@ func TestRegisterRetiresStalePushTokens(t *testing.T) {
 	}
 	register(user, "new1", "android", newProject)
 	want(user, "new1", "new3", "new4", "ios")
+	// One phone = one entry: the same phone registering a new token (even for another
+	// account) retires its older entry; a phone without an ID is left alone.
+	phone := func(who, token, device string) {
+		t.Helper()
+		body := `{"token":"ExpoPushToken[` + token + `]","platform":"android","expo_project_id":"` + newProject + `","device_id":"` + device + `"}`
+		req := httptest.NewRequest("POST", "/register/"+who, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		res, err := app.Test(req)
+		if err != nil || res.StatusCode != 200 {
+			t.Fatal("register with phone id", err, res.StatusCode)
+		}
+	}
+	phone(user, "phone-a-1", "android-id-aaaa")
+	phone(other, "phone-a-2", "android-id-aaaa")
+	if active(user)["phone-a-1"] || !active(other)["phone-a-2"] {
+		t.Fatal("the phone's older entry must be retired", active(user), active(other))
+	}
+	phone(user, "phone-b-1", "android-id-bbbb")
+	if !active(user)["phone-b-1"] || !active(other)["phone-a-2"] {
+		t.Fatal("another phone is not touched", active(user), active(other))
+	}
+
 }
