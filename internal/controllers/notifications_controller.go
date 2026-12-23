@@ -171,15 +171,21 @@ func (nc *NotificationsController) RegisterPushToken(c *fiber.Ctx) error {
 	if err := retireStalePushTokens(c.Context(), tx, userID, tokenID, req.Platform, req.ExpoProjectID); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "push registration failed")
 	}
-	// Backfill only recent unread notifications. This covers the race between
-	// authentication and token registration without replaying old history.
+	// Backfill covers only the race between signing in and this registration: a
+	// notification from the last few minutes that no phone of this person has been
+	// sent yet. A reinstalled app registers as a new phone, so a wider window re-sent
+	// notifications already seen and answered (owner, 23 Dec 2026).
 	if _, err := tx.Exec(c.Context(), `
 		INSERT INTO notification_push_deliveries(notification_id, push_token_id)
 		SELECT n.id, $2::uuid
 		FROM notifications n
 		WHERE n.user_id = $1::uuid
 		  AND n.is_read = false
-		  AND n.created_at >= now() - interval '24 hours'
+		  AND n.created_at >= now() - `+pushBackfillWindowSQL+`
+		  AND NOT EXISTS (
+			SELECT 1 FROM notification_push_deliveries sent
+			WHERE sent.notification_id = n.id AND sent.status IN ('sent', 'delivered')
+		  )
 		ORDER BY n.created_at DESC
 		LIMIT 100
 		ON CONFLICT DO NOTHING
@@ -191,6 +197,11 @@ func (nc *NotificationsController) RegisterPushToken(c *fiber.Ctx) error {
 	}
 	return c.JSON(fiber.Map{"registered": true})
 }
+
+// pushBackfillWindowSQL bounds how old a notification can be and still be pushed to a
+// phone that registers after it was created. Keep equal to services.PushBackfillWindowSQL
+// (the delivery worker); a test checks both.
+const pushBackfillWindowSQL = "interval '10 minutes'"
 
 func (nc *NotificationsController) UnregisterPushToken(c *fiber.Ctx) error {
 	userID := c.Locals("user_id").(string)

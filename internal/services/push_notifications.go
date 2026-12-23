@@ -46,6 +46,12 @@ type expoTicket struct {
 	} `json:"details"`
 }
 
+// PushBackfillWindowSQL: a notification is queued for a phone that appeared after it was
+// created only within this window, and only if no phone of that person was sent it yet.
+// Before 23 Dec 2026 this was 48 hours (24 at registration), so a reinstalled app (a new
+// phone entry) was re-sent every unread notification, including ones already answered.
+const PushBackfillWindowSQL = "interval '10 minutes'"
+
 func RunPushDeliveryBatch(ctx context.Context, db *pgxpool.Pool, client *http.Client) (int, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
@@ -62,10 +68,14 @@ func RunPushDeliveryBatch(ctx context.Context, db *pgxpool.Pool, client *http.Cl
 	}
 	if _, err := db.Exec(ctx, `
 		WITH recent AS (
-			SELECT id, user_id
-			FROM notifications
-			WHERE created_at >= now() - interval '48 hours' AND is_read = false
-			ORDER BY created_at DESC, id DESC
+			SELECT n.id, n.user_id
+			FROM notifications n
+			WHERE n.created_at >= now() - `+PushBackfillWindowSQL+` AND n.is_read = false
+			  AND NOT EXISTS (
+				SELECT 1 FROM notification_push_deliveries sent
+				WHERE sent.notification_id = n.id AND sent.status IN ('sent', 'delivered')
+			  )
+			ORDER BY n.created_at DESC, n.id DESC
 			LIMIT 500
 		)
 		INSERT INTO notification_push_deliveries(notification_id, push_token_id)
